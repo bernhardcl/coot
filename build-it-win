@@ -2299,6 +2299,7 @@ mmdb_version=2.0.11
 mmdb_version=2.0.16
 mmdb_version=2.0.19
 mmdb_version=2.0.22
+mmdb_version=2.0.24
 #mmdb_server_dir=ftp://ftp.ccp4.ac.uk/opensource
 mmdb_server_dir=$extras_place
 echo ${WGET} $mmdb_server_dir/mmdb2-$mmdb_version.tar.gz
@@ -2468,7 +2469,7 @@ if test -n "$build_clipper" ; then
 	--enable-ccp4    \
 	--enable-minimol \
 	--enable-cns     \
-       CXXFLAGS="-g -O2 -fno-strict-aliasing"
+       CXXFLAGS="-g -O2 -fno-strict-aliasing -Wno-narrowing -std=gnu++17"
        # CXXFLAGS="-g -O2 -fno-strict-aliasing -DCLIPPER_DISABLE_THREADS"
        # We have to disable the threading for now, no clean exit from (Win)Coot
        # CXXFLAGS="-g -O2 -fno-strict-aliasing"
