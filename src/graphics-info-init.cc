@@ -98,7 +98,7 @@ graphics_info_t::load_freetype_font_textures() {
 
          // std::cout << "Storing characture with texture id " << texture << std::endl;
          // Now store the character
-         GLuint face_glyph_advance_x = face->glyph->advance.x;
+         FT_Pos face_glyph_advance_x = face->glyph->advance.x;
          FT_character character = {
                                    texture,
                                    glm::ivec2(face->glyph->bitmap.width, face->glyph->bitmap.rows),
@@ -338,7 +338,7 @@ graphics_info_t::init() {
                                    preferences_colour_tabs.size() +
                                    preferences_map_tabs.size() +
                                    preferences_other_tabs.size());
-      auto append_tabs = [&preferences_all_tabs] (const std::vector<std::string> &other_tabs) {
+      auto append_tabs = [] (const std::vector<std::string> &other_tabs) {
          preferences_all_tabs.insert(preferences_all_tabs.end(), other_tabs.begin(), other_tabs.end());
       };
 

@@ -28,7 +28,9 @@
 #include <functional>
 //#include <unordered_map>
 #include <map>
+#include <string>
 #include <variant>
+#include <vector>
 #include <iostream>
 #include <stdexcept>
 #include <fstream>
