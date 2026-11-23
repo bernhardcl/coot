@@ -1,18 +1,65 @@
 #!/bin/bash
 # This is the master script to make a windows Coot installer
 #
-# args: pre-release guile installer_only
+# options: [--stable | --pre-release] [--installer-only] [--debug-installer]
+#          [--clean-disk] [--min-free-mb N] [--force] [-h | --help]
 #
 # 1.) build a python version
-# 2.) build a python + guile version
-# 3.) pack into an installer
+# 2.) pack into an installer
 #
-# can take build_coot_prerelease arg to manually build stable release e.g.
-# is command line arg here... damn msys shell
+# ---- command line (BEGIN-CMDLINE) ----------------------------------------------
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") [options]
+
+Options:
+  --stable           build the stable release
+  --pre-release      build the pre-release (default)
+  --installer-only   do not build, only make the installer
+  --debug-installer  make a debug installer
+  --clean-disk       free disk space (cleanmgr, remove_binaries.sh) if it is low
+  --min-free-mb N    free disk space needed, in MB (default: installer only 500,
+                     build 1000, clean build 5000)
+  --force            continue even if the scripts differ from the repository or if
+                     the disk space is low
+  -h, --help         show this help
+
+Marker files in /z/ override these options.
+EOF
+}
+
+arg_prerelease=1
+arg_installer_only=0
+arg_debug_installer=0
+arg_clean_disk=0
+arg_min_free_mb=
+arg_force=0
+
+while [ $# -gt 0 ] ; do
+  case "$1" in
+    --stable)          arg_prerelease=0 ;;
+    --pre-release)     arg_prerelease=1 ;;
+    --installer-only)  arg_installer_only=1 ;;
+    --debug-installer) arg_debug_installer=1 ;;
+    --clean-disk)      arg_clean_disk=1 ;;
+    --force)           arg_force=1 ;;
+    --min-free-mb)     if [ $# -lt 2 ] ; then echo "--min-free-mb needs a number" >&2 ; usage >&2 ; exit 2 ; fi
+                       arg_min_free_mb=$2 ; shift
+                       case "$arg_min_free_mb" in ''|*[!0-9]*) echo "--min-free-mb needs a number, not '$arg_min_free_mb'" >&2 ; exit 2 ;; esac ;;
+    -h|--help)         usage; exit 0 ;;
+    -*) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+    *)  echo "unexpected argument: '$1' (positional arguments are no longer supported)" >&2
+        usage >&2; exit 2 ;;
+  esac
+  shift
+done
+# ---- end command line (END-CMDLINE) --------------------------------------------
+
+# build_coot_prerelease: 1 = pre-release (default), 0 = stable (--stable)
 #
 # set this to "no" if you don't want to compile the pre-release code.
 # build_coot_prerelease=
-build_coot_prerelease=${1:-1}
+build_coot_prerelease=$arg_prerelease
 if [ -e /z/make_stable_build ] ; then
   build_coot_prerelease=0
   if [ -e /z/make_clean_wincoot_stable ] ; then
@@ -31,19 +78,11 @@ if [ "$build_coot_prerelease" -ne "0" ] ; then
   fi
 fi
 
-# option to not build guile
 # BL note:: this needs to become more flexible!!!
 # fix make installer logic, rather check that ok 
-make_guile=${2:-0}
-if [ -e /z/make_guile ] ; then
-  make_guile=1
-fi
-if [ -z "$make_guile" ] ; then
-  make_guile=1
-fi
 
 # BL note:: this needs to become more flexible!!!
-make_installer_only=${3:-0}
+make_installer_only=$arg_installer_only
 if [ -e /z/make_installer_only ] ; then
   make_installer_only=1
 fi
@@ -52,7 +91,7 @@ if [ -z "$make_installer_only" ] ; then
 fi
 
 # BL note:: this needs to become more flexible!!!
-debug_mode_installer=${4:-0}
+debug_mode_installer=$arg_debug_installer
 if [ -e /z/make_installer_debug ] ; then
   debug_mode_installer=0
 fi
@@ -61,35 +100,109 @@ if [ -z "$debug_mode_installer" ] ; then
 fi
 
 # BL note:: this needs to become more flexible!!!
-# this is default now and doesnt need a flag maybe
-build_enhanced_ligand=${5:-1}
-if [ -e /z/make_no_EL ] ; then
-  build_enhanced_ligand=0
-fi
-if [ -z "$build_enhanced_ligand" ] ; then
-  build_enhanced_ligand=1
-fi
+# The enhanced ligand option (5th arg, /z/make_no_EL) has been removed. build-it-win
+# defaults to NOT building enhanced ligand, so it is asked for explicitly here (as before).
+build_enhanced_ligand=1
 
 #
 BINARY_DIR=/c/msys64/home/bernhard/public_html/software/binaries/pre-release
 PRE_BINARY_DIR=/c/msys64/home/bernhard/public_html/software/binaries/pre-release
-# test if there is enough disk space first
-(
-fsutil.exe volume diskfree c: > ${HOME}/diskspace.tmp
-free_line=`grep 'avail' ${HOME}/diskspace.tmp`
-free_space=${free_line:30}
-set -- ${free_space}
-if [[ $1 -gt 500000000 ]] ; then
-   echo enough disk space $free_space, continue
+# ---- are the build scripts the ones in the repository? ---------------------------
+# Compares windows/wincoot-autobuild-all and build-it-win with the committed version
+# (uncommitted changes) and with upstream (newer commits). If they differ: say so and
+# ask (at a terminal) or give up (headless). --force builds anyway.
+check_scripts_vs_repo() {
+  local repo=${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)}
+  [ -e "$repo/.git" ] || repo=$HOME/Projects/coot-gtk4
+  if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 ; then
+    echo "WARNING: $repo is not a git repository - cannot check the build scripts" >&2
+    return 0
+  fi
+  local f problems="" nl=$'\n' have_upstream=0 ans
+  if git -C "$repo" rev-parse -q --verify '@{u}' >/dev/null 2>&1 ; then
+    if timeout 30 git -C "$repo" fetch -q 2>/dev/null ; then
+      have_upstream=1
+    else
+      echo "note: git fetch failed - not checking for newer commits upstream" >&2
+    fi
+  fi
+  for f in windows/wincoot-autobuild-all build-it-win ; do
+    git -C "$repo" diff --quiet HEAD -- "$f" 2>/dev/null
+    [ $? -eq 1 ] && problems="${problems}  $f has uncommitted changes${nl}"
+    if [ $have_upstream = 1 ] && [ -n "$(git -C "$repo" log --oneline 'HEAD..@{u}' -- "$f" 2>/dev/null)" ] ; then
+      problems="${problems}  $f has newer commits upstream${nl}"
+    fi
+  done
+  [ -z "$problems" ] && return 0
+  echo "The build scripts differ from the repository:" >&2
+  printf '%s' "$problems" >&2
+  echo "Commit or revert the changes, or update with 'git -C $repo pull', or use --force." >&2
+  if [ "$arg_force" = 1 ] ; then
+    echo "--force given: continuing anyway" >&2
+    return 0
+  fi
+  if [ -t 0 ] ; then
+    read -r -p "Continue anyway? [y/N] " ans
+    case "$ans" in [yY]|[yY][eE][sS]) return 0 ;; esac
+  fi
+  return 1
+}
+# ---- free disk space ---------------------------------------------------------------
+# how much do we need (MB)? --min-free-mb overrides:
+#   installer only 500, normal build 1000, clean build (veryclean) 5000
+if [ -n "$arg_min_free_mb" ] ; then
+  min_free_mb=$arg_min_free_mb
+elif [ "$make_installer_only" = 1 ] ; then
+  min_free_mb=500
+elif [ "$extra_flag" = "veryclean" ] ; then
+  min_free_mb=5000
 else
-   echo delete windows files with cleanmgr
-   # note: not compressing old files!!
-   cleanmgr /sagerun:69
-   echo not enough disk space left, run clean up script first
-   sh ${HOME}/remove_binaries.sh $PRE_BINARY_DIR
+  min_free_mb=1000
 fi
-rm ${HOME}/diskspace.tmp
-) 2>&1 > $HOME/disk-space-status
+
+# free space in MB on the drive of $HOME. df works without admin rights (fsutil does not).
+free_space_mb() {
+  local kb
+  kb=$(df -kP "$HOME" 2>/dev/null | awk 'NR==2 {print $4}')
+  case "$kb" in ''|*[!0-9]*) return 1 ;; esac
+  echo $((kb / 1024))
+}
+
+disk_msg() { echo "$*" | tee -a "$HOME/disk-space-status" ; }
+
+check_disk_space() {
+  local free
+  : > "$HOME/disk-space-status"
+  if ! free=$(free_space_mb) ; then
+    disk_msg "ERROR: cannot determine the free disk space"
+    [ "$arg_force" = 1 ] && { disk_msg "--force given: continuing anyway" ; return 0 ; }
+    return 1
+  fi
+  if [ "$free" -ge "$min_free_mb" ] ; then
+    disk_msg "enough disk space: $free MB free (need $min_free_mb MB), continue"
+    return 0
+  fi
+  if [ "$arg_clean_disk" = 1 ] ; then
+    disk_msg "low disk space: $free MB free (need $min_free_mb MB), cleaning up"
+    echo delete windows files with cleanmgr
+    # note: not compressing old files!!
+    cleanmgr /sagerun:69
+    echo not enough disk space left, run clean up script first
+    sh ${HOME}/remove_binaries.sh $PRE_BINARY_DIR
+    free=$(free_space_mb) || free=0
+    if [ "$free" -ge "$min_free_mb" ] ; then
+      disk_msg "enough disk space now: $free MB free (need $min_free_mb MB), continue"
+      return 0
+    fi
+  fi
+  disk_msg "ERROR: low disk space: $free MB free, need $min_free_mb MB"
+  disk_msg "free some space, use --clean-disk, or lower the limit with --min-free-mb"
+  [ "$arg_force" = 1 ] && { disk_msg "--force given: continuing anyway" ; return 0 ; }
+  return 1
+}
+
+check_scripts_vs_repo || exit 3
+check_disk_space || exit 3
 OS=`uname`
 OS=${OS%-*}
 HOST=`hostname`
@@ -109,13 +222,6 @@ function copy_logs {
       cp -a $LOCAL_HTML_LOGS/$HOSTLOG_STUB  $PUBLIC_HTML_LOGS/
       cp -p $LOCAL_HTML_LOGS/gtk2-test.log  $PUBLIC_HTML_LOGS/
       cp -p $LOCAL_HTML_LOGS/gtk2-test.log  $PUBLIC_HTML_LOGS/gtk2-python-test.log
-  else
-    # copy log files from local to public html
-    if [ $make_guile != 0 ] ; then 
-      cp -p $LOCAL_HTML_LOGS/gtk2-guile-build.log $PUBLIC_HTML_LOGS/
-      cp -a $LOCAL_HTML_LOGS/${HOSTLOG_STUB}-guile/.  $PUBLIC_HTML_LOGS/
-      cp -p $LOCAL_HTML_LOGS/gtk2-guile-test.log  $PUBLIC_HTML_LOGS/
-    fi
   fi
 
 }
@@ -139,18 +245,12 @@ PUBLIC_NIGHTLY_DEST_DIR=${PUBLIC_NIGHTLY_DEST_DIR:=/z/software/binaries/pre-rele
 #cp -ur /h/data/greg-data/* ~/data/greg-data
 # not any more, dealt with in build-it-win
 
-# before we really start building, lets do a git pull from BL repo to get the
-# latest build script
-cd ~/Projects/coot-gtk4
-git pull 
-cd -
+# no git pull here: check_scripts_vs_repo (above) reports if this script or build-it-win
+# differ from the repository. Update the repository by hand if needed.
 
-# we build both, python and guile+python, coot versions until we have 
-# the same coot version for both
-# give up after 3 tries
+# we build the python coot version. Give up after 3 tries.
 coot_version_status=1
 coot_test_status=1
-build_cycle=0
 minor_build_cycle=0
 build_installer=0
 (
@@ -161,11 +261,6 @@ else
   echo building pre-release installer
 fi
 
-if [ $make_guile == 0 ] ; then 
-  echo building without guile
-else
-  echo building with guile
-fi
 
 if [ $make_installer_only == 1 ] ; then
   echo Only packing installer now
@@ -211,17 +306,11 @@ if [ $make_installer_only == 0 ] ; then
       # copy to public place too
       cp ${HOME}/wincoot-installer-variables $PUBLIC_HTML_LOGS/
 
-      # if failed dont bother with a guile build and other settings
+      # if failed dont bother with other settings
       if [ "$coot_build_status" = "0" ] ; then
 
-          COOT_PYTHON_VERSION=$install_top_dir/coot-version
-          if [ $make_guile != 0 ] ; then 
-              COOT_GUILE_VERSION=$install_top_dir-guile/coot-version
-              diff ${COOT_PYTHON_VERSION} ${COOT_GUILE_VERSION} 
-              coot_version_status=$?
-          else
-              coot_version_status=0
-          fi
+          # python build ok: nothing else to build now, so leave the loop
+          coot_version_status=0
 
           if [ "$build_coot_prerelease" = "0" ] ; then
           # stable release
@@ -231,56 +320,6 @@ if [ $make_installer_only == 0 ] ; then
               touch /z/make_clean_wincoot_stable
           fi
 
-          if [ $make_guile != 0 ] ; then 
-              echo 'waiting for guile build      ' > $PUBLIC_HTML_LOGS/gtk2-test-status
-              echo BUILDING:: python+guile WinCoot
-              # possibly could simplify extra flag, but issue if bails out on guile build
-              extra_flag=
-              if [ "$minor_build_cycle" = "2" ] ; then
-                  extra_flag="clean"
-              fi
-              if [ "$build_coot_prerelease" = "0" ] ; then
-              # stable release
-                  if [ -e /z/make_clean_wincoot_stable-guile ] ; then
-                      extra_flag="veryclean"
-                      rm /z/make_clean_wincoot_stable-guile
-                  fi
-              else
-              # pre-release
-                  if [ -e /z/make_clean_wincoot_prerelease-guile ] ; then
-                      extra_flag="veryclean"
-                      rm /z/make_clean_wincoot_prerelease-guile
-                  fi
-              fi
-              echo Now build with:: run_tests=true build_coot_prerelease=${build_coot_prerelease} $build_it guile $extra_flag
-              run_tests=true build_coot_prerelease=${build_coot_prerelease} $build_it guile $extra_flag
-
-              copy_logs guile
-              diff ${COOT_PYTHON_VERSION} ${COOT_GUILE_VERSION} 
-              coot_version_status=$?
-
-              if [ "$build_coot_prerelease" = "0" ] ; then
-                  # stable release
-                  touch /z/make_clean_wincoot_prerelease-guile
-              else
-                  # pre-release
-                  touch /z/make_clean_wincoot_stable-guile
-              fi
-
-              if [ "$coot_version_status" = "1" ] ; then
-                  echo 'python and python+guile build differ => build again'
-                  build_cycle=$(($build_cycle+1))
-                  echo tried $build_cycle times so far
-                  if [ "$build_cycle" = "3" ] ; then
-                      echo We tried 3 times to build consistent python and python+guile version
-                      echo BUT FAILED!!
-                      echo exiting build!
-                      build_installer=1
-                      coot_version_status=0
-                  fi
-              fi
-          fi 
-          # end make_guile block
       else
           # Coot build was bad
 
@@ -365,20 +404,6 @@ if [ "$coot_test_status" = "1" ] ; then
    cp $LOCAL_HTML_LOGS/gtk2-test-status $PUBLIC_HTML_LOGS/gtk2-test-status
    build_installer=1
    echo python test failed, so not building installer
-else
-   # passed python test, but passed guile&python test?
- if [ $make_guile != 0 ] ; then 
-   cp $LOCAL_HTML_LOGS/gtk2-test-status $PUBLIC_HTML_LOGS/gtk2-test-status
-   diff ${PUBLIC_HTML_LOGS}/gtk2-test-status ${PUBLIC_HTML_LOGS}/gtk2-guile-test-status 
-   test_diff=$?
-   if [ "$test_diff" = "1" ] ; then
-      # test results differ, i.e. guile&python build test failed
-      # dont build installer
-      echo fail-test       > $PUBLIC_HTML_LOGS/gtk2-test-status
-      echo 'python test on python&guile build failed, so not building installer'
-      build_installer=1
-   fi
- fi
 fi
 
 # run the installer
