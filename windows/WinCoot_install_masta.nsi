@@ -32,7 +32,14 @@
 
 ; HM NIS Edit Wizard helper defines
 !define PRODUCT_NAME "WinCoot"
+; a DEBUG installer (makensis /DDEBUG: no files are packed, for testing the build script) has "-debug"
+; as part of its version. That gives it the name WinCoot-<version>-debug.exe (see outputname), the same
+; title and the same name for the self-delete line further down. wincoot-autobuild-all uses that name.
+!ifdef DEBUG
+!define PRODUCT_VERSION "${WinCootVersion}-debug"
+!else
 !define PRODUCT_VERSION "${WinCootVersion}"
+!endif
 !define PRODUCT_PUBLISHER "Bernhard Lohkamp & Paul Emsley"
 !define PRODUCT_WEB_SITE "https://bernhardcl.github.io/coot/"
 !define PRODUCT_WEB_SITE_2 "https://www2.mrc-lmb.cam.ac.uk/personal/pemsley/coot/"

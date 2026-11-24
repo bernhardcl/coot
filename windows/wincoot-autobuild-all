@@ -55,24 +55,26 @@ while [ $# -gt 0 ] ; do
 done
 # ---- end command line (END-CMDLINE) --------------------------------------------
 
+# markers in /z/ override the options above. Note each one that is found, so that it shows up in
+# the log (marker_notes is printed again at the start of the logged part).
+marker_notes=
+marker_note() { echo "$*" ; marker_notes="${marker_notes}$*"$'\n' ; }
+
 # build_coot_prerelease: 1 = pre-release (default), 0 = stable (--stable)
-#
-# set this to "no" if you don't want to compile the pre-release code.
-# build_coot_prerelease=
 build_coot_prerelease=$arg_prerelease
 if [ -e /z/make_stable_build ] ; then
+  marker_note "marker /z/make_stable_build: stable release (command line: build_coot_prerelease=$arg_prerelease)"
   build_coot_prerelease=0
   if [ -e /z/make_clean_wincoot_stable ] ; then
+     marker_note "marker /z/make_clean_wincoot_stable: veryclean (marker is removed)"
      extra_flag="veryclean"
      rm /z/make_clean_wincoot_stable
   fi
 fi
-if [ -z "$build_coot_prerelease" ] ; then
-  build_coot_prerelease=0
-fi
 
 if [ "$build_coot_prerelease" -ne "0" ] ; then 
   if [ -e /z/make_clean_wincoot_prerelease ] ; then
+     marker_note "marker /z/make_clean_wincoot_prerelease: veryclean (marker is removed)"
      extra_flag="veryclean"
      rm /z/make_clean_wincoot_prerelease
   fi
@@ -84,18 +86,15 @@ fi
 # BL note:: this needs to become more flexible!!!
 make_installer_only=$arg_installer_only
 if [ -e /z/make_installer_only ] ; then
-  make_installer_only=1
-fi
-if [ -z "$make_installer_only" ] ; then
+  marker_note "marker /z/make_installer_only: installer only (command line: $arg_installer_only)"
   make_installer_only=1
 fi
 
 # BL note:: this needs to become more flexible!!!
 debug_mode_installer=$arg_debug_installer
+# marker: make a debug installer (no files are packed - for testing this script)
 if [ -e /z/make_installer_debug ] ; then
-  debug_mode_installer=0
-fi
-if [ -z "$debug_mode_installer" ] ; then
+  marker_note "marker /z/make_installer_debug: debug installer (command line: $arg_debug_installer)"
   debug_mode_installer=1
 fi
 
@@ -235,7 +234,6 @@ makensis="/c/Programs/NSIS/makensis.exe"
 # location of installerscript
 wincoot_installer_script=${HOME}/Projects/coot-gtk4/windows/WinCoot_install_masta.nsi
 
-# coot_version file for python and guile+python build
 LOCAL_HTML_LOGS=$HOME/public_html/build-logs/${OS}-${HOST}
 PUBLIC_HTML_LOGS=/z/build-logs/${OS}-${HOST}
 PUBLIC_STABLE_DEST_DIR=${PUBLIC_STABLE_DEST_DIR:=/z/software/binaries/stable}
@@ -255,12 +253,14 @@ minor_build_cycle=0
 build_installer=0
 (
 
+# the marker files found at the start (they override the options):
+printf '%s' "$marker_notes"
+
 if [ $build_coot_prerelease == 0 ] ; then 
   echo building stable installer
 else
   echo building pre-release installer
 fi
-
 
 if [ $make_installer_only == 1 ] ; then
   echo Only packing installer now
@@ -275,7 +275,7 @@ else
 fi
 
 # another checkpoint to remove debug symbols
-strip $install_top_dir/bin/coot-bin.exe
+[ -f $install_top_dir/bin/coot-bin.exe ] && strip $install_top_dir/bin/coot-bin.exe
 
 if [ $make_installer_only == 0 ] ; then
 
@@ -382,13 +382,21 @@ if [ "$build_coot_prerelease" != "1" ] ; then
 fi
 
 if [ "$debug_mode_installer" == "1" ] ; then
-   makensis_flag=$makensis_flag" //DDEBUG"
+   # a debug installer goes to its own directory under binaries/ (next to pre-release and stable), so
+   # that it can be published, or not, independently of the real installers. It also has "-debug" in
+   # its name (see wincoot_exe below). This replaces the binary_dir flag set for stable above.
+   BINARY_DIR=`dirname ${BINARY_DIR}`/debug
+   mkdir -p ${BINARY_DIR}
+   makensis_flag="//Dbinary_dir=`cygpath -aw ${BINARY_DIR}` //DDEBUG"
    echo nsis flag is $makensis_flag
 fi
 
-
 # wincoot installer exe filename
 wincoot_exe=WinCoot-${wincoot_version}.exe
+if [ "$debug_mode_installer" == "1" ] ; then
+   # same name as the .nsi gives a DEBUG installer, so that it cannot replace a real one
+   wincoot_exe=WinCoot-${wincoot_version}-debug.exe
+fi
 echo wincoot_exe is $wincoot_exe 
 wincoot_exe_pub=${PUBLIC_BINARY_DIR}/${wincoot_exe}
 
@@ -446,7 +454,7 @@ if [ "$build_installer" = "0" ] ; then
    "$makensis" //V4 ${makensis_flag} ${src_dir} $wincoot_installer_script
    nsis_status=$?
    if [ "$nsis_status" = "0" ] ; then
-       if [ -e /z/make_stable_build ] ; then
+       if [ -e /z/make_stable_build ] && [ "$debug_mode_installer" != "1" ] ; then
           # clean up since we managed
            rm /z/make_stable_build
        fi
@@ -456,14 +464,18 @@ if [ "$build_installer" = "0" ] ; then
        echo make md5sum from ${BINARY_DIR}/${wincoot_exe} to ${BINARY_DIR}/${wincoot_exe}.md5sum
        md5sum ${BINARY_DIR}/${wincoot_exe} > ${BINARY_DIR}/${wincoot_exe}.md5sum
        /bin/ls -l ${BINARY_DIR}/${wincoot_exe}>> ${BINARY_DIR}/${wincoot_exe}.md5sum
-       # now update the binary_type_latest stuff 
-       echo write wincoot_version WinCoot-${wincoot_version} to file ${BINARY_DIR}/${binary_type_latest}
-       echo WinCoot-$wincoot_version > ${BINARY_DIR}/$binary_type_latest
-       # finally copy files and update the build-status
-       echo copy files from ${BINARY_DIR} to ${PUBLIC_BINARY_DIR}
-       cp ${BINARY_DIR}/${wincoot_exe} ${PUBLIC_BINARY_DIR}/
-       cp ${BINARY_DIR}/${wincoot_exe}.md5sum ${PUBLIC_BINARY_DIR}/
-       cp ${BINARY_DIR}/${binary_type_latest} ${PUBLIC_BINARY_DIR}/
+       if [ "$debug_mode_installer" != "1" ] ; then
+         # now update the binary_type_latest stuff 
+         echo write wincoot_version WinCoot-${wincoot_version} to file ${BINARY_DIR}/${binary_type_latest}
+         echo WinCoot-$wincoot_version > ${BINARY_DIR}/$binary_type_latest
+         # finally copy files and update the build-status
+         echo copy files from ${BINARY_DIR} to ${PUBLIC_BINARY_DIR}
+         cp ${BINARY_DIR}/${wincoot_exe} ${PUBLIC_BINARY_DIR}/
+         cp ${BINARY_DIR}/${wincoot_exe}.md5sum ${PUBLIC_BINARY_DIR}/
+         cp ${BINARY_DIR}/${binary_type_latest} ${PUBLIC_BINARY_DIR}/
+       else
+          echo debug installer ${BINARY_DIR}/${wincoot_exe} - not published, ${binary_type_latest} not updated
+       fi
        cp $LOCAL_HTML_LOGS/gtk2-build-status $PUBLIC_HTML_LOGS/gtk2-build-status
        
    else
@@ -494,6 +506,6 @@ fi
 #chmod 744 /z/software/binaries/stable/*
 #chmod 755 /z/build-logs/MINGW32_NT-6.1-sarabellum/*
 #chmod 744 /z/build-logs/MINGW32_NT-6.1-sarabellum/*/*
-) 2>&1 > $HOME/20-wincoot-autobuild-all.txt
+) > $HOME/20-wincoot-autobuild-all.txt 2>&1
 cp ${HOME}/20-wincoot-autobuild-all.txt ${PUBLIC_HTML_LOGS}
 
