@@ -32,13 +32,18 @@
 
 ; HM NIS Edit Wizard helper defines
 !define PRODUCT_NAME "WinCoot"
+; wincoot-autobuild-all passes /DFLAVOUR=-clang64 (or -clangarm64, ...) for an installer made in a build
+; environment that is not the default one. It is part of the version, so of the file name and the title.
+!ifndef FLAVOUR
+!define FLAVOUR ""
+!endif
 ; a DEBUG installer (makensis /DDEBUG: no files are packed, for testing the build script) has "-debug"
 ; as part of its version. That gives it the name WinCoot-<version>-debug.exe (see outputname), the same
 ; title and the same name for the self-delete line further down. wincoot-autobuild-all uses that name.
 !ifdef DEBUG
-!define PRODUCT_VERSION "${WinCootVersion}-debug"
+!define PRODUCT_VERSION "${WinCootVersion}${FLAVOUR}-debug"
 !else
-!define PRODUCT_VERSION "${WinCootVersion}"
+!define PRODUCT_VERSION "${WinCootVersion}${FLAVOUR}"
 !endif
 !define PRODUCT_PUBLISHER "Bernhard Lohkamp & Paul Emsley"
 !define PRODUCT_WEB_SITE "https://bernhardcl.github.io/coot/"

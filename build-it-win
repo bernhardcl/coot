@@ -302,6 +302,13 @@ fi
 # Fairly fundamental.
 #
 OS=`uname`
+# uname says MINGW64_NT-<version>-<build> in all mingw64/ucrt64/clang64/clangarm64 shells, so there the
+# environment comes from $MSYSTEM, and the Windows build number is dropped (as in wincoot-autobuild-all).
+case "$MSYSTEM" in
+  MINGW64|UCRT64|CLANG64|CLANGARM64) OS=${MSYSTEM}_NT-${OS#*_NT-} ; OS=${OS%-*} ;;
+esac
+# the GTK system the install trees are named after (...-gtk4). For an old gtk2 tree: gtk_version=2 in the environment.
+gtk_version=${gtk_version:=4}
 HOST=`hostname`
 HOST=`echo $HOSTNAME | tr '[A-Z]' '[a-z]'`
 
@@ -1271,7 +1278,7 @@ if test "$build_coot_prerelease" = 1 ; then
       build_coot_prerelease=1  # belt and braces
       coot_prerelease_exists=1
       # tinker with coot_prefix, it is generic_prefix with pre-release added to prefix dir
-      coot_prefix="--prefix=${AUTOBUILD_INSTALLED}-pre-release-gtk2${build_type} ${config_extras:-}"
+      coot_prefix="--prefix=${AUTOBUILD_INSTALLED}-pre-release-gtk${gtk_version}${build_type} ${config_extras:-}"
       coot_source_tar_file=${pre_release_server_dir}$coot_version_pre.tar.gz
       echo DEBUG:: set coot_source_tar_file to $coot_source_tar_file
       coot_version=`echo $coot_version_pre | sed s/\.tar.gz//`
@@ -1332,18 +1339,18 @@ echo coot_version $coot_version
 #
 if [ "$build_coot_prerelease" = 1 ] ; then 
     if [ "$coot_prerelease_exists" = 1 ] ; then 
-      generic_prefix="--prefix=${AUTOBUILD_INSTALLED}-pre-release-gtk2${build_type} ${config_extras:-}"
-      install_top_dir=${AUTOBUILD_INSTALLED}-pre-release-gtk2${build_type}
+      generic_prefix="--prefix=${AUTOBUILD_INSTALLED}-pre-release-gtk${gtk_version}${build_type} ${config_extras:-}"
+      install_top_dir=${AUTOBUILD_INSTALLED}-pre-release-gtk${gtk_version}${build_type}
     else 
       # don't use pre-release
-      generic_prefix="--prefix=${AUTOBUILD_INSTALLED}-gtk2${build_type} ${config_extras:-}"
+      generic_prefix="--prefix=${AUTOBUILD_INSTALLED}-gtk${gtk_version}${build_type} ${config_extras:-}"
       coot_prefix="$generic_prefix"
-      install_top_dir=${AUTOBUILD_INSTALLED}-gtk2${build_type}
+      install_top_dir=${AUTOBUILD_INSTALLED}-gtk${gtk_version}${build_type}
     fi
 else 
    # not pre-release
-   generic_prefix="--prefix=${AUTOBUILD_INSTALLED}-gtk2${build_type} ${config_extras:-}"
-   install_top_dir=${AUTOBUILD_INSTALLED}-gtk2${build_type}
+   generic_prefix="--prefix=${AUTOBUILD_INSTALLED}-gtk${gtk_version}${build_type} ${config_extras:-}"
+   install_top_dir=${AUTOBUILD_INSTALLED}-gtk${gtk_version}${build_type}
    coot_prefix="$generic_prefix"
 fi
 # we shall include python here too
