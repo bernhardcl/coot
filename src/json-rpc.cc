@@ -609,11 +609,25 @@ gint coot_socket_listener_idle_func(gpointer data) {
       return response_str;
    };
 
+   // JSON-RPC 2.0 error response. id == -1 means "unknown" and gives "id": null
+   //
+   auto make_error_response = [] (int id, int code, const std::string &message) {
+      json j_response;
+      j_response["jsonrpc"] = "2.0";
+      if (id == -1)
+         j_response["id"] = nullptr;
+      else
+         j_response["id"] = std::to_string(id);
+      j_response["error"] = { {"code", code}, {"message", message} };
+      return j_response.dump();
+   };
+
    // run return result wrapped in json.
    //
    auto handle_string_as_json = [handle_list_tools, handle_list_tools_with_search_pattern,
                                  make_response_from_functions, handle_execute_python_result,
-                                 get_function_doc, make_response_from_function_docs] (const std::string &buf_str) {
+                                 get_function_doc, make_response_from_function_docs,
+                                 make_error_response] (const std::string &buf_str) {
 
       // std::cout << "handle this string: " << buf_str << ":" << std::endl;
 
@@ -731,13 +745,20 @@ gint coot_socket_listener_idle_func(gpointer data) {
             }
          }
 
+         catch (const json::parse_error &e) {
+            std::cout << "WARNING:: coot_socket_listener_idle_func(): JSON parse error in handle_string_as_json "
+                      << e.what() << " : " << buf_str << std::endl;
+            response_str = make_error_response(id, -32700, "Parse error");
+         }
          catch (const std::exception &e) {
             std::cout << "WARNING:: coot_socket_listener_idle_func(): catch handle_string_as_json fail "
-                      << buf_str << std::endl;
+                      << e.what() << " : " << buf_str << std::endl;
+            response_str = make_error_response(id, -32603, "Internal error");
          }
          catch (...) {
             std::cout << "WARNING:: coot_socket_listener_idle_func(): catch-all catch handle_string_as_json fail "
                       << buf_str << std::endl;
+            response_str = make_error_response(id, -32603, "Internal error");
          }
       }
       return response_str;
@@ -749,13 +770,13 @@ gint coot_socket_listener_idle_func(gpointer data) {
 
       const char* p = static_cast<const char*>(s.c_str());
       size_t length = s.length();
-      int errno;
+      int err;
       while (length > 0) {
          int n = send(fd, p, static_cast<int>(length), 0);
          if (n == SOCKET_ERROR) {
-            errno = WSAGetLastError();
-            std::cout << "BL DEBUG:: send() error: " << errno << std::endl;
-            switch(errno) {
+            err = WSAGetLastError();
+            std::cout << "BL DEBUG:: send() error: " << err << std::endl;
+            switch(err) {
                case (WSAEINTR):
                   std::cout << "DEBUG:: WSAEINTR" << std::endl;
                   // try again
@@ -767,7 +788,7 @@ gint coot_socket_listener_idle_func(gpointer data) {
                   break;
                default:
                   std::cout << "DEBUG:: neither WSAEINTR not WSAEWOULDBLOCK, error is"
-                            << errno << std::endl;
+                            << err << std::endl;
                   return false;  // real error
             }
          }
@@ -834,46 +855,110 @@ gint coot_socket_listener_idle_func(gpointer data) {
    }
    // If we have a client, read any incoming data non-blockingly
    if (client_fd != INVALID_SOCKET) {
-      char buffer[4096];
-      int n_read = recv(client_fd, buffer, sizeof(buffer) - 1, 0);
-      std::cout << "debug:: n_read: " << n_read << std::endl;
-      if (n_read > 4) {
-         int n_sent = int(buffer[3]) + 256 * int(buffer[2]) + 256 * 256 * int(buffer[1]) + 256 * 256 * 256 * int(buffer[0]);
-         std::cout << "debug:: n_sent: " << n_sent << std::endl;
-         buffer[n_read] = '\0';
-         std::cout << "Received: " << buffer+4 << std::endl;
-         std::string buf_as_string(buffer+4, n_read);
-         std::string r = handle_string_as_json(buf_as_string);
 
-         const std::string &response_str = r;
-         int32_t len = response_str.size();
+      // Note: the frame accumulation/processing below mirrors the POSIX branch and is
+      // platform-neutral - it could be factored out into a shared lambda. That is until the
+      // else and exceptions...
 
-         std::cout << "debug:: response_str len " << len << std::endl;
+      // Sanity limit on the length prefix so that a bogus header can't wedge the connection
+      const uint32_t max_frame_length = 256 * 1024 * 1024;
 
-         char header[4];
-         header[0] = (len >> 24) & 0xFF;
-         header[1] = (len >> 16) & 0xFF;
-         header[2] = (len >> 8)  & 0xFF;
-         header[3] = (len)       & 0xFF;
-
-         std::string framed;
-         framed.reserve(4 + response_str.size());
-         framed.append(header, 4);        // 4-byte header
-         framed.append(response_str);     // JSON body
-         bool write_statue = write_all(client_fd, framed);
-         // std::cout << "DEBUG:: write_status: " << write_statue << std::endl;
-
-      } else if (n_read == 0) {
-         // Client disconnected
-         std::cout << "Client disconnected.\n";
+      auto close_client = [] () {
          closesocket(client_fd);
          client_fd = INVALID_SOCKET;
-      } else if (n_read == SOCKET_ERROR) {
-         std::cerr << "Socket read error\n";
-         closesocket(client_fd);
-         client_fd = INVALID_SOCKET;
+         json_rpc_server_incoming_accumulator.clear();
+         json_rpc_server_expected_length = -1;
+      };
+
+      // Returns false if the length prefix is not acceptable
+      auto read_header = [max_frame_length] () {
+         if (json_rpc_server_expected_length == -1 && json_rpc_server_incoming_accumulator.size() >= 4) {
+            const unsigned char *h = json_rpc_server_incoming_accumulator.data();
+            uint32_t length = ((uint32_t)h[0] << 24) | ((uint32_t)h[1] << 16) |
+                              ((uint32_t)h[2] << 8)  |  (uint32_t)h[3];
+            if (length > max_frame_length) return false;
+            json_rpc_server_expected_length = static_cast<int32_t>(length);
+         }
+         return true;
+      };
+
+      // Read all available data in a loop (the socket is non-blocking)
+      bool keep_reading = true;
+      while (keep_reading) {
+         char chunk[4096];
+         int n_read = recv(client_fd, chunk, sizeof(chunk), 0);
+
+         if (n_read > 0) {
+            json_rpc_server_incoming_accumulator.insert(json_rpc_server_incoming_accumulator.end(),
+                                                        reinterpret_cast<unsigned char *>(chunk),
+                                                        reinterpret_cast<unsigned char *>(chunk) + n_read);
+
+            if (! read_header()) {
+               std::cerr << "Bad frame length - closing client connection\n";
+               close_client();
+               break;
+            }
+
+            // Process complete messages
+            while (json_rpc_server_expected_length != -1 &&
+                   json_rpc_server_incoming_accumulator.size() >= (size_t)(4 + json_rpc_server_expected_length)) {
+
+               std::string json_payload(json_rpc_server_incoming_accumulator.begin() + 4,
+                                        json_rpc_server_incoming_accumulator.begin() + 4 + json_rpc_server_expected_length);
+
+               std::cout << "<- Receiving: (" << json_rpc_server_expected_length
+                         << " bytes) " << json_payload << std::endl;
+
+               std::string response_str = handle_string_as_json(json_payload);
+               int32_t len = response_str.size();
+
+               std::cout << "debug:: response_str len " << len << std::endl;
+
+               char header[4];
+               header[0] = (len >> 24) & 0xFF;
+               header[1] = (len >> 16) & 0xFF;
+               header[2] = (len >> 8)  & 0xFF;
+               header[3] = (len)       & 0xFF;
+
+               std::string framed;
+               framed.reserve(4 + response_str.size());
+               framed.append(header, 4);        // 4-byte header
+               framed.append(response_str);     // JSON body
+               bool write_status = write_all(client_fd, framed);
+               if (! write_status) std::cout << "DEBUG:: write_all() failed" << std::endl;
+
+               // Remove processed message from accumulator
+               json_rpc_server_incoming_accumulator.erase(json_rpc_server_incoming_accumulator.begin(),
+                                                          json_rpc_server_incoming_accumulator.begin() + 4 + json_rpc_server_expected_length);
+               json_rpc_server_expected_length = -1;
+
+               // Is there another message header in the accumulator?
+               if (! read_header()) {
+                  std::cerr << "Bad frame length - closing client connection\n";
+                  close_client();
+                  keep_reading = false;
+                  break;
+               }
+            }
+
+         } else if (n_read == 0) {
+            std::cout << "Client disconnected.\n";
+            close_client();
+            keep_reading = false;
+         } else {
+            // n_read == SOCKET_ERROR
+            int err = WSAGetLastError();
+            if (err == WSAEWOULDBLOCK) {
+               keep_reading = false; // no more data right now
+            } else if (err == WSAEINTR) {
+               // try again
+            } else {
+               std::cerr << "Socket read error " << err << "\n";
+               close_client();
+               keep_reading = false;
+            }
+         }
       }
-      // else: nothing to read right now
    }
 #else
    // If no active client connection, accept one non-blockingly
