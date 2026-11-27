@@ -28,7 +28,18 @@
 ; pre setting of Coot version
 ; FIXME:: need to get coot version form somewhere else now...
 ; maybe from comparing version numbers!?
+; The version normally comes on the command line (wincoot-autobuild-all passes /DWinCootVersion=...). Only if it
+; is not given, it is read from the coot-version file in the install tree (the old way, build-it-win writes that).
+!ifndef WinCootVersion
 !include "${top_dir}\coot-version"
+!endif
+; The monomer library is downloaded when the installer runs, from the newest release of the monomers repository.
+; The location is the same as monomers_base in wincoot-autobuild-all (which checks that); only the file name
+; comes on the command line (/Dcif_dict_filename=monomers_xxx.tar.gz): the script finds the newest one or takes --monomers.
+!define cif_dict_location "https://github.com/bernhardcl/monomers/releases/latest/download/"
+!ifndef cif_dict_filename
+!error "cif_dict_filename is not given: makensis /Dcif_dict_filename=monomers_xxx.tar.gz ... (wincoot-autobuild-all does that)"
+!endif
 
 ; HM NIS Edit Wizard helper defines
 !define PRODUCT_NAME "WinCoot"
@@ -428,7 +439,7 @@ Section /o "Monomer Library" SEC03
   ; first download, then unzip
   ClearErrors
 ;  !define cif_dict_filename "cif.tar.gz"
-  NScurl::http GET "https://github.com/bernhardcl/monomers/releases/download/for_Release_1.1.14/${cif_dict_filename}" "$TEMP\${cif_dict_filename}" /INSIST /CANCEL /Zone.Identifier /END
+  NScurl::http GET "${cif_dict_location}${cif_dict_filename}" "$TEMP\${cif_dict_filename}" /INSIST /CANCEL /Zone.Identifier /END
   Pop $0
   ${If} $0 == "OK"
     DetailPrint "Download of monomer library successful"
