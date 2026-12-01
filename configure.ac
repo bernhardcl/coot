@@ -26,7 +26,7 @@ dnl
 dnl Process this file with autoconf to produce a configure script.
 
 
-AC_INIT([coot],[1.3.4])
+AC_INIT([coot],[1.3.5])
 AC_CONFIG_SRCDIR(src/main.cc)
 AM_INIT_AUTOMAKE
 
@@ -320,6 +320,14 @@ dnl =========================== PyGObject =========================
 
 PKG_CHECK_MODULES(PyGObject, pygobject-3.0 >= 3.36)
 
+dnl =========================== SWIG =========================
+
+dnl swig generates the Python bindings (src/coot_wrap_python.cc, pyrogen).
+dnl Find it and substitute $(SWIG) for the Makefiles.
+AC_PATH_PROG([SWIG], [swig])
+AS_IF([test "x$SWIG" = x],
+  [AC_MSG_ERROR([swig not found; it is needed to build the Python bindings])])
+
 dnl =========================== Boost =========================
 
 AX_BOOST_BASE(,,[AC_MSG_ERROR([No boost found])])
@@ -389,20 +397,42 @@ if test x$rdkit_prefix = xfalse ; then
    if test -x $prefix/include/rdkit ; then
       echo OK, good we found RDKit in $prefix
       rdkit_install_dir=$prefix
-      RDKIT_CXXFLAGS="-I$rdkit_install_dir/include/rdkit -DRDKIT_HAS_CAIRO_SUPPORT"
+      RDKIT_CXXFLAGS="-I$rdkit_install_dir/include/rdkit"
    else
       echo Configuration error. No, bad... we do not have necessary RDKIT
       exit 1
    fi
 else
-   rdkit_install_dir="$withval"
+   rdkit_install_dir="$rdkit_prefix"
    # better RDKit linking I hope
-   RDKIT_CXXFLAGS="-I$rdkit_install_dir/include/rdkit -DRDKIT_HAS_CAIRO_SUPPORT"
+   RDKIT_CXXFLAGS="-I$rdkit_install_dir/include/rdkit"
 fi
 
 PKG_CHECK_MODULES([EIGEN3], [eigen3],
    [RDKIT_CXXFLAGS="$RDKIT_CXXFLAGS $EIGEN3_CFLAGS"],
    [AC_MSG_ERROR([eigen3 not found via pkg-config])])
+
+dnl Was the RDKit built with its Cairo drawing support (MolDraw2DCairo)?
+dnl RDKit records that in RDGeneral/RDConfig.h as RDK_BUILD_CAIRO_SUPPORT.
+dnl Coot's own flag for it is RDKIT_HAS_CAIRO_SUPPORT (PNG depictions, e.g.
+dnl molecules_container_t::write_png()).
+AC_MSG_CHECKING([whether the RDKit was built with Cairo support])
+AC_LANG_PUSH(C++)
+save_CPPFLAGS="$CPPFLAGS"
+CPPFLAGS="$CPPFLAGS $RDKIT_CXXFLAGS"
+AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[#include <RDGeneral/RDConfig.h>
+#ifndef RDK_BUILD_CAIRO_SUPPORT
+#error RDKit was built without Cairo support
+#endif]], [[]])],
+   [rdkit_has_cairo=yes], [rdkit_has_cairo=no])
+CPPFLAGS="$save_CPPFLAGS"
+AC_LANG_POP
+AC_MSG_RESULT([$rdkit_has_cairo])
+if test "x$rdkit_has_cairo" = xyes ; then
+   RDKIT_CXXFLAGS="$RDKIT_CXXFLAGS -DRDKIT_HAS_CAIRO_SUPPORT"
+else
+   AC_MSG_NOTICE([RDKit has no Cairo support - PNG depictions (e.g. write_png()) are disabled])
+fi
 
 # test here for presence of coordgen in the RDKit.
 # To clarify, this is not related to how to configure Coot, it is related to how the RDKit was configured (and linked).
@@ -558,28 +588,33 @@ fi
 AC_SUBST(ACEDRG_TABLES_DIR, "$acedrg_tables_dir")
 AM_CONDITIONAL(HAVE_ACEDRG_TABLES_DIR, [test "x$acedrg_tables_dir" != x])
 
-dnl Optional gemmi+SQLite backend for the AceDRG bond/angle tables. Needs a
-dnl gemmi with the public insert_bond_row()/insert_angle_row() seam (gemmi
-dnl PR #438) - an explicit opt-in until that lands in a gemmi release.
-AC_ARG_WITH([gemmi-sqlite],
-   AS_HELP_STRING([--with-gemmi-sqlite use gemmi + SQLite for AceDRG bond/angle table lookups (needs a gemmi with the insert-row seam)]),
-   with_gemmi_sqlite=true, with_gemmi_sqlite=false)
-AC_MSG_CHECKING([for gemmi-sqlite AceDRG tables])
-if test "x$with_gemmi_sqlite" = xtrue ; then
-   AC_MSG_RESULT(yes)
+dnl pyrogen's AceDRG bond/angle values (coot-utils/acedrg-sqlite-tables.cc,
+dnl SQLite lookups into gemmi's AcedrgTables) need SQLite3 and a gemmi whose
+dnl AcedrgTables has the public insert_bond_row()/insert_angle_row() (gemmi
+dnl PR #438). Detect the gemmi part - there is no option to pass. Without
+dnl it acedrg-sqlite-tables.cc compiles to stubs.
+have_gemmi_acedrg_insert_row=no
+AC_MSG_CHECKING([for gemmi AcedrgTables::insert_bond_row()])
+if test "x$GEMMI_CXXFLAGS" != x ; then
    AC_LANG_PUSH(C++)
    save_CPPFLAGS="$CPPFLAGS"
    CPPFLAGS="$CPPFLAGS $GEMMI_CXXFLAGS"
-   AC_CHECK_HEADER([gemmi/acedrg_tables.hpp], [],
-      AC_MSG_FAILURE([--with-gemmi-sqlite given but gemmi/acedrg_tables.hpp was not found - a gemmi with the AceDRG tables and the insert-row seam is needed]))
+   AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[#include <gemmi/acedrg_tables.hpp>]],
+      [[using b_t = decltype(&gemmi::AcedrgTables::insert_bond_row);
+        using a_t = decltype(&gemmi::AcedrgTables::insert_angle_row);]])],
+      [have_gemmi_acedrg_insert_row=yes])
    CPPFLAGS="$save_CPPFLAGS"
    AC_LANG_POP
-   AC_SUBST(GEMMI_SQLITE_CFLAGS, "-DUSE_GEMMI_SQLITE")
-else
-   AC_MSG_RESULT(no)
-   AC_SUBST(GEMMI_SQLITE_CFLAGS, "")
 fi
-AM_CONDITIONAL(MAKE_GEMMI_SQLITE, [test x$with_gemmi_sqlite = xtrue])
+AC_MSG_RESULT([$have_gemmi_acedrg_insert_row])
+if test "x$have_gemmi_acedrg_insert_row" = xyes ; then
+   ACEDRG_SQLITE_CXXFLAGS="-DHAVE_GEMMI_ACEDRG_INSERT_ROW"
+else
+   ACEDRG_SQLITE_CXXFLAGS=""
+   AC_MSG_NOTICE([pyrogen will not use the AceDRG tables (needs a gemmi with AcedrgTables::insert_bond_row())])
+fi
+AC_SUBST(ACEDRG_SQLITE_CXXFLAGS)
+AM_CONDITIONAL(MAKE_ACEDRG_SQLITE, [test "x$have_gemmi_acedrg_insert_row" = xyes && test "x$SQLITE3_CFLAGS" != x])
 
 # 20090613 We need to be able to determine the build type, and embed
 # that value in to coot binary.  We need to do that for the updating

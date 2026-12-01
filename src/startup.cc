@@ -207,9 +207,7 @@ startup_realize(GtkWidget *gl_area) {
    g.setup_hud_buttons();
    g.setup_rama_balls();
    g.setup_key_bindings();
-   float double_rama_size = 0.8; // scaled by 0.5 in the gl-rama draw call.
-   g.gl_rama_plot.setup_buffers(double_rama_size); // rama relative size, put it into graphics_info_t
-   // and allow it to be set in the API
+   g.gl_rama_plot.setup_buffers(g.hud_rama_plot_scale); // set_hud_rama_plot_scale() can change this
    g.setup_draw_for_happy_face_residue_markers_init();
    g.setup_draw_for_bad_nbc_atom_pair_markers(); // angry diego
    g.setup_draw_for_bad_nbc_atom_pair_dashed_line();
@@ -986,7 +984,7 @@ startup_create_splash_screen_window() {
    GtkWidget *splash_screen_window = gtk_window_new();
    gtk_window_set_title(GTK_WINDOW(splash_screen_window), "Coot-Splash");
    gtk_window_set_decorated(GTK_WINDOW(splash_screen_window), FALSE);
-   GtkWidget *picture = create_local_picture("coot-1.3.4.png");
+   GtkWidget *picture = create_local_picture("coot-1.3.5.png");
 
    gtk_widget_set_hexpand(GTK_WIDGET(picture),TRUE);
    gtk_widget_set_vexpand(GTK_WIDGET(picture),TRUE);

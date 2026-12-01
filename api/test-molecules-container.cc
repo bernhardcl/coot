@@ -1062,6 +1062,30 @@ int test_cross_rotation_function(molecules_container_t &mc) {
    return status;
 }
 
+// Rotate a P1 map about the origin, using the periodicity of the map. Each grid point is
+// taken as its lattice image nearest the origin, so a map fragment that is centred on the
+// origin (map_fragment_info_t with centre_at_origin) is rotated as a whole.
+// (coot::rotate_p1_map() rotates about the cell centre, and so chops up such a fragment.)
+clipper::Xmap<float>
+rotate_p1_map_about_origin(const clipper::Xmap<float> &xmap, const clipper::Mat33<> &rotation_matrix) {
+
+   clipper::Xmap<float> rotated(xmap.spacegroup(), xmap.cell(), xmap.grid_sampling());
+   clipper::Mat33<> rot_inv = rotation_matrix.inverse();
+   clipper::Xmap_base::Map_reference_index ix;
+   for (ix = rotated.first(); !ix.last(); ix.next()) {
+      clipper::Coord_frac f = ix.coord().coord_frac(rotated.grid_sampling());
+      clipper::Coord_frac f_near_origin(f.u() - std::round(f.u()),
+                                        f.v() - std::round(f.v()),
+                                        f.w() - std::round(f.w()));
+      clipper::Coord_orth pos = f_near_origin.coord_orth(xmap.cell());
+      clipper::Coord_orth source_pos(rot_inv * pos);
+      float val;
+      clipper::Interp_linear::interp(xmap, xmap.coord_map(source_pos), val);
+      rotated[ix] = val;
+   }
+   return rotated;
+}
+
 int test_crowther_rotation_function(molecules_container_t &mc) {
 
    starting_test(__FUNCTION__);
@@ -1095,7 +1119,14 @@ int test_crowther_rotation_function(molecules_container_t &mc) {
                                 rot_mat[0][1], rot_mat[1][1], rot_mat[2][1],
                                 rot_mat[0][2], rot_mat[1][2], rot_mat[2][2]);
 
-   clipper::Xmap<float> rotated_map = coot::rotate_p1_map(mf.xmap, clipper_rot);
+   // The fragment is centred on the origin, so rotate it about the origin (not the
+   // cell centre, as coot::rotate_p1_map() does).
+   clipper::Xmap<float> rotated_map = rotate_p1_map_about_origin(mf.xmap, clipper_rot);
+
+   // The search map is the target rotated by known_rotation, so the rotation that
+   // superposes the search onto the target - which is what the rotation function
+   // finds - is the inverse of known_rotation.
+   glm::quat expected_rotation = glm::inverse(known_rotation);
 
    // Crowther fast rotation function
    int ell_max = 15;
@@ -1110,7 +1141,8 @@ int test_crowther_rotation_function(molecules_container_t &mc) {
    std::vector<coot::rotation_function_result_t> results = crowther.compute(n_beta);
 
    std::cout << "INFO:: test_crowther_rotation_function() " << results.size() << " results" << std::endl;
-   std::cout << "INFO:: known rotation: " << glm::to_string(known_rotation) << std::endl;
+   std::cout << "INFO:: known rotation: " << glm::to_string(known_rotation)
+             << " expected result (its inverse): " << glm::to_string(expected_rotation) << std::endl;
 
    unsigned int n_print = std::min(static_cast<unsigned int>(results.size()), 30u);
    for (unsigned int i=0; i<n_print; i++) {
@@ -1124,13 +1156,13 @@ int test_crowther_rotation_function(molecules_container_t &mc) {
                 << std::endl;
    }
 
-   // Check if the known rotation is among the top results
+   // Check if the expected rotation is among the top results
    if (!results.empty()) {
       float best_dot = 0.0f;
       int best_idx = -1;
       unsigned int n_check = std::min(static_cast<unsigned int>(results.size()), 50u);
       for (unsigned int i=0; i<n_check; i++) {
-         float d = std::abs(glm::dot(results[i].rotation, known_rotation));
+         float d = std::abs(glm::dot(results[i].rotation, expected_rotation));
          if (d > best_dot) {
             best_dot = d;
             best_idx = static_cast<int>(i);
@@ -2644,6 +2676,61 @@ int test_mutate(molecules_container_t &mc) {
       }
    } else {
       std::cout << "failed to find at_1" << std::endl;
+   }
+   return status;
+}
+
+int test_mutate_base(molecules_container_t &mc) {
+
+   starting_test(__FUNCTION__);
+   int status = 0;
+
+   // 124D is a DNA-RNA hybrid: chain A is DNA (1-8), chain B is RNA (9-16)
+   int imol = mc.read_pdb(reference_data("124D.pdb"));
+   if (mc.is_valid_model_molecule(imol)) {
+
+      // is the new base attached to the sugar? (the glycosidic bond)
+      auto glycosidic_bond_ok = [&mc, imol] (const std::string &chain_id, int res_no, const std::string &base_N_name) {
+         bool ok = false;
+         mmdb::Atom *at_1 = mc.get_atom(imol, coot::atom_spec_t(chain_id, res_no, "", " C1'", ""));
+         mmdb::Atom *at_2 = mc.get_atom(imol, coot::atom_spec_t(chain_id, res_no, "", base_N_name, ""));
+         if (at_1 && at_2) {
+            double d = coot::distance(at_1, at_2);
+            std::cout << "debug:: " << chain_id << " " << res_no << " C1'-" << base_N_name << " " << d << std::endl;
+            if (d > 1.3 && d < 1.7) ok = true;
+         } else {
+            std::cout << "failed to find C1' or " << base_N_name << " in " << chain_id << " " << res_no << std::endl;
+         }
+         return ok;
+      };
+
+      // DNA: DA -> "C" should give DC (not RNA C) and no O2'
+      int status_1 = mc.mutate_base(imol, "//A/4", "C");
+      std::string rn_1 = mc.get_residue_name(imol, "A", 4, "");
+      mmdb::Atom *o2_star_1 = mc.get_atom(imol, coot::atom_spec_t("A", 4, "", " O2'", ""));
+      mmdb::Atom *n9_1      = mc.get_atom(imol, coot::atom_spec_t("A", 4, "", " N9 ", ""));
+      bool test_1 = (status_1 == 1 && rn_1 == "DC" && !o2_star_1 && !n9_1 && glycosidic_bond_ok("A", 4, " N1 "));
+
+      // RNA: U -> "G" should give G and keep the O2'
+      int status_2 = mc.mutate_base(imol, "//B/11", "G");
+      std::string rn_2 = mc.get_residue_name(imol, "B", 11, "");
+      mmdb::Atom *o2_star_2 = mc.get_atom(imol, coot::atom_spec_t("B", 11, "", " O2'", ""));
+      bool test_2 = (status_2 == 1 && rn_2 == "G" && o2_star_2 && glycosidic_bond_ok("B", 11, " N9 "));
+
+      // failures: a bad base type and a missing residue
+      int status_3 = mc.mutate_base(imol, "//B/12", "X9");
+      int status_4 = mc.mutate_base(imol, "//B/99", "A");
+      bool test_3 = (status_3 == 0 && status_4 == 0 && mc.get_residue_name(imol, "B", 12, "") == "G");
+
+      // protein mutate() on a nucleotide should fail and leave the residue alone
+      int status_5 = mc.mutate(imol, "//A/5", "TYR");
+      bool test_4 = (status_5 == 0 && mc.get_residue_name(imol, "A", 5, "") == "DC");
+
+      std::cout << "debug:: test_mutate_base(): " << status_1 << " " << rn_1 << " " << status_2 << " " << rn_2
+                << " " << status_3 << " " << status_4 << " " << status_5 << " "
+                << test_1 << " " << test_2 << " " << test_3 << " " << test_4 << std::endl;
+      if (test_1 && test_2 && test_3 && test_4) status = 1;
+      mc.close_molecule(imol);
    }
    return status;
 }
@@ -8777,6 +8864,7 @@ int main(int argc, char **argv) {
          // status += run_test(test_delete_all_hetgroups, "Delete all hetgroups", mc);
          // status += run_test(test_fixed_atoms_during_refinement, "Fixed atoms during refinement", mc);
          status += run_test(test_ligand_contact_dots,   "ligand contact dots",      mc);
+         status += run_test(test_mutate_base,           "mutate base",              mc);
          if (status == n_tests) all_tests_status = 0;
 
          print_results_summary();

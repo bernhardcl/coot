@@ -416,6 +416,7 @@ graphics_info_t::blob_under_pointer_to_screen_centre() {
                }
                g.make_pointer_distance_objects();
                graphics_draw();
+               r = 1; // found a blob and moved to it
             }
             catch (const std::runtime_error &mess) {
                // 20220202-PE deprecated copy constexpr coot::Cartesian... I wonder what that means.
@@ -608,7 +609,7 @@ graphics_info_t::decrease_clipping_back() {
       float v = screen_z_far_perspective * 0.98;
       if (v > eye_position.z) {
          screen_z_far_perspective = v;
-         std::cout << "decrease_clipping_back() was " << szfp << " now " << screen_z_near_perspective << std::endl;
+         std::cout << "decrease_clipping_back() was " << szfp << " now " << screen_z_far_perspective << std::endl;
       } else {
          std::cout << "Not moving screen_z_far_perspective_limit " << std::endl;
       }
@@ -773,8 +774,8 @@ graphics_info_t::setup_cylinder_clashes(const coot::atom_overlaps_dots_container
       // instancing for capped cylinders
       meshed_generic_display_object &obj = g.generic_display_objects[clashes_obj_index];
       // std::cout << ":::::::::: in setup_cylinder_clashes() obj.get_imol() " << obj.get_imol() << std::endl;
-      float line_radius = 0.062f;
-      line_radius = tube_radius;
+      float line_radius = tube_radius;
+      if (extra_annotation) line_radius = 0.062f; // the baked-in face geometry (add_sad_face) expects this radius
       const unsigned int n_slices = 16;
       std::pair<glm::vec3, glm::vec3> pos_pair(glm::vec3(0,0,0), glm::vec3(0,0,1));
       obj.add_cylinder(pos_pair, clash_col, line_radius, n_slices, true, true,
@@ -820,6 +821,8 @@ graphics_info_t::setup_cylinder_clashes(const coot::atom_overlaps_dots_container
       unsigned int n_instances = mats.size();
       obj.mesh.setup_rtsc_instancing(nullptr, mats, cols, n_instances, material); // also does setup_buffers()
       obj.mesh.update_instancing_buffer_data(mats, cols); // is this needed?
+      if (extra_annotation)
+         obj.mesh.is_instanced_colours = false; // use per-vertex colours so the face keeps its own colours
       set_display_generic_object_simple(clashes_obj_index, 1);
 
       // add continuous updating
@@ -836,6 +839,7 @@ bool
 graphics_info_t::get_exta_annotation_state() {
 
    bool extra_annotation = false;
+   if (curmudgeon_mode) return false;
    time_t times = time(NULL);
    struct tm result;
    localtime_r(&times, &result);
