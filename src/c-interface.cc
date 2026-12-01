@@ -8163,7 +8163,7 @@ run_state_file() {
 #else
 #ifdef USE_PYTHON
    xdg_t xdg;
-   std::string filename = xdg.get_state_home().append("0-coot.state.py");
+   std::string filename = xdg.get_state_home().append("0-coot.state.py").string();
    struct stat buf;
    int status = stat(filename.c_str(), &buf);
    if (status == 0) {
@@ -8178,7 +8178,7 @@ run_state_file() {
 void
 run_state_file_py() {
    xdg_t xdg;
-   std::string filename = xdg.get_state_home().append("0-coot.state.py");
+   std::string filename = xdg.get_state_home().append("0-coot.state.py").string();
    struct stat buf;
    int status = stat(filename.c_str(), &buf);
    if (status == 0) {
@@ -8211,10 +8211,10 @@ run_state_file_maybe() {
    // this is only called from scm-boot-guile.cc:90
 
    xdg_t xdg;
-   std::string filename = xdg.get_state_home().append("0-coot.state.scm");
+   std::string filename = xdg.get_state_home().append("0-coot.state.scm").string();
 #ifdef USE_PYTHON
 #ifndef USE_GUILE
-   filename = xdg.get_state_home().append("0-coot.state.py");
+   filename = xdg.get_state_home().append("0-coot.state.py").string();
 #endif
 #endif
    graphics_info_t g;
@@ -8255,7 +8255,7 @@ GtkWidget *wrapped_create_run_state_file_dialog() {
 #endif
 
 #ifdef USE_PYTHON
-   filename = xdg.get_state_home().append("0-coot.state.py");
+   filename = xdg.get_state_home().append("0-coot.state.py").string();
 #endif // USE_PYTHON
 
    short int il = 1;
@@ -8291,7 +8291,7 @@ GtkWidget *wrapped_create_run_state_file_dialog() {
 GtkWidget *wrapped_create_run_state_file_dialog_py() {
 
    xdg_t xdg;
-   std::string filename = xdg.get_state_home().append("0-coot.state.py");
+   std::string filename = xdg.get_state_home().append("0-coot.state.py").string();
    short int il = 1;
    GtkWidget *w = widget_from_builder("run_state_file_dialog");
 
