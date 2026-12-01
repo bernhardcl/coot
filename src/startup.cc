@@ -1214,9 +1214,6 @@ startup_application_activate(GtkApplication *application,
 #ifdef HAVE_VTE
       setup_python_vte_terminal();
 #else
-      // we want to disable the AI button in the in main window
-      GtkWidget *ai_button = widget_from_builder("claude_ai_button", builder);
-      gtk_widget_set_sensitive(ai_button, false);
 #endif
 
       gtk_window_present(GTK_WINDOW(app_window));
@@ -1408,6 +1405,16 @@ startup_application_activate(GtkApplication *application,
       setup_python_with_coot_modules(argc, argv);
 
       setup_gui_components();
+#ifndef HAVE_VTE
+      // we want to disable the terminals buttons
+      for (const char *name : {"command_terminal_action", "AI_terminal_action"}) {
+         GAction *a = g_action_map_lookup_action(G_ACTION_MAP(application), name);
+         if (a) {
+            g_simple_action_set_enabled(G_SIMPLE_ACTION(a), FALSE);
+         }
+      }
+#endif
+
       setup_go_to_residue_keyboarding_mode_entry_signals();
 
       handle_start_scripts(); // what used to be in ~/.coot/*.py.
