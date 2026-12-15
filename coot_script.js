@@ -5,12 +5,109 @@ $(document).ready(function () {
       GetLatest09ReleaseInfo();
    });
 
+// ---- Build variants ---------------------------------------------------------
+// Installers are named WinCoot-<version>[-<variant>].exe, e.g.
+//    WinCoot-1.1.20.1.exe            (no suffix = DEFAULT_VARIANT)
+//    WinCoot-1.1.20.1-clang64.exe
+// Any suffix is picked up automatically as a new variant (arm64, ...).
+// PRIMARY_VARIANT is the build behind the big download button, all others are
+// shown as "Also available". If another build becomes the normal one, change
+// PRIMARY_VARIANT (and DEFAULT_VARIANT, if the naming scheme changes too).
+var PRIMARY_VARIANT = "mingw64";
+var DEFAULT_VARIANT = "mingw64";
+// Optional nicer labels, the variant name itself is used otherwise.
+var VARIANT_LABELS = { "arm64": "arm64 (Windows on ARM)" };
+
+function VariantLabel(variant) {
+   return VARIANT_LABELS[variant] || variant;
+}
+
+function ParseInstaller(asset) {
+   var m = asset.name.match(/^(.+?\d+(?:\.\d+)*)(?:-([A-Za-z0-9_]+))?\.exe$/);
+   return m ? { base: m[1], variant: m[2] || DEFAULT_VARIANT } : null;
+}
+
+// Group the installers of a release by version ("sub releases" such as
+// 1.1.20 and 1.1.20.1 may share one GitHub release), newest first.
+// -> [ { base: "WinCoot-1.1.20.1", date: "...", builds: { variant: asset } } ]
+function GroupBuilds(release) {
+   var byBase = {};
+   var groups = [];
+   for (var i = 0; i < release.assets.length; i++) {
+      var asset = release.assets[i];
+      var p = ParseInstaller(asset);
+      if (p === null) {
+         continue;
+      }
+      if (!byBase[p.base]) {
+         byBase[p.base] = { base: p.base, date: asset.created_at, builds: {} };
+         groups.push(byBase[p.base]);
+      }
+      byBase[p.base].builds[p.variant] = asset;
+      if (asset.created_at > byBase[p.base].date) {
+         byBase[p.base].date = asset.created_at;
+      }
+   }
+   groups.sort(function (a, b) { return a.date < b.date ? 1 : (a.date > b.date ? -1 : 0); });
+   return groups;
+}
+
+// Variant names of a group: primary first, the rest alphabetically.
+function VariantOrder(builds) {
+   var names = Object.keys(builds).sort();
+   var idx = names.indexOf(PRIMARY_VARIANT);
+   if (idx > 0) {
+      names.splice(idx, 1);
+      names.unshift(PRIMARY_VARIANT);
+   }
+   return names;
+}
+
+function PrimaryVariant(group) {
+   return group.builds[PRIMARY_VARIANT] ? PRIMARY_VARIANT : VariantOrder(group.builds)[0];
+}
+
+function Md5Url(release, asset) {
+   for (var i = 0; i < release.assets.length; i++) {
+      if (release.assets[i].name === asset.name + ".md5sum") {
+         return release.assets[i].browser_download_url;
+      }
+   }
+   return null;
+}
+
+// Fill <div class="coot-other-builds"> with links to the non-primary builds.
+function FillOtherBuilds(group, primary) {
+   var container = $(".coot-other-builds").empty();
+   var others = VariantOrder(group.builds).filter(function (v) { return v !== primary; });
+   if (others.length === 0) {
+      container.hide();
+      return;
+   }
+   container.append(document.createTextNode("Also available: "));
+   for (var i = 0; i < others.length; i++) {
+      if (i > 0) {
+         container.append(document.createTextNode(" \u00b7 "));
+      }
+      container.append($("<a>")
+         .attr("href", group.builds[others[i]].browser_download_url)
+         .attr("title", group.builds[others[i]].name)
+         .text(VariantLabel(others[i])));
+   }
+   container.show();
+}
+
 function GetLatestReleaseInfo() {
 
    $.getJSON("https://api.github.com/repos/bernhardcl/coot/releases/latest").done(function (release) {
-         var asset = release.assets[0];
+         var groups = GroupBuilds(release);
+         if (groups.length === 0) {
+            return;
+         }
+         var group = groups[0];
+         var primary = PrimaryVariant(group);
+         var asset = group.builds[primary];
          var downloadCount = 0;
-         var release_name;
          for (var i = 0; i < release.assets.length; i++) {
             downloadCount += release.assets[i].download_count;
          }
@@ -27,12 +124,13 @@ function GetLatestReleaseInfo() {
                timeAgo = (dateDiff / oneDay).toFixed(1) + " days ago";
             }
 
-         var releaseInfo = release.name + " was updated " + timeAgo + " and downloaded " + downloadCount.toLocaleString() + " times.";
+         var releaseInfo = group.base + " was updated " + timeAgo + " and downloaded " + downloadCount.toLocaleString() + " times.";
          $(".coot-download-href").attr("href", asset.browser_download_url);
          $(".coot-download-action").attr("action", asset.browser_download_url);
-         $(".coot-download-info").attr("value", "Download " + release.name);
+         $(".coot-download-info").attr("value", "Download " + group.base);
          $(".release-info").text(releaseInfo);
-         $(".version-info").text(release.name);
+         $(".version-info").text(group.base);
+         FillOtherBuilds(group, primary);
       });
 }
 
@@ -69,18 +167,17 @@ function GetLatest09ReleaseInfo() {
       });
 }
 
-
 function GetReleases(repo, preReleaseFilter, versionFilter, showDownloadCounts) {
    // preReleaseFilter: "releases" (only stable), "prereleases" (only pre-releases), "all" (both)
    // versionFilter: "all", "0.9", "1.x" (or "latest" for non-0.9)
    // showDownloadCounts: true/false (default true)
+   // One row per build (version), listing all variants (mingw64, clang64, ...)
 
    if (typeof showDownloadCounts === 'undefined') {
       showDownloadCounts = true;
    }
 
    $.getJSON("https://api.github.com/repos/" + repo + "/releases").done(function(json) {
-      var totalDownloadCount = 0;
 
       for (var i = 0; i < json.length; i++) {
          var release = json[i];
@@ -121,65 +218,69 @@ function GetReleases(repo, preReleaseFilter, versionFilter, showDownloadCounts) 
             continue;
          }
 
-         var asset = release.assets[0];
-         var fileSize = Math.round(asset.size / (1024*1024));
-         var downloadCount = 0;
-
-         for (var i2 = 0; i2 < release.assets.length; i2++) {
-            downloadCount += release.assets[i2].download_count;
+         var groups = GroupBuilds(release);
+         if (groups.length === 0) {
+            // no recognisable installer name: fall back to the first asset
+            var fallback = { base: release.name, date: release.assets[0].created_at, builds: {} };
+            fallback.builds[DEFAULT_VARIANT] = release.assets[0];
+            groups = [fallback];
          }
 
-         var md5sum_url = "dummy";
-         for (var j = 0; j < release.assets.length; j++) {
-            var asset2 = release.assets[j];
-            var md5sum = asset.name + ".md5sum";
-            if (asset2.name == md5sum) {
-               md5sum_url = asset2.browser_download_url;
-            }
+         for (var g = 0; g < groups.length; g++) {
+            $(".table-downloads tbody").append(BuildRow(release, groups[g], showDownloadCounts));
          }
-
-         totalDownloadCount += downloadCount;
-
-         var d = new Date(asset.updated_at);
-
-         var row = $("<tr>")
-            .append($("<td>")
-               .append($("<a>")
-                  .attr("href", release.html_url)
-                  .text(release.name)
-               )
-            )
-            .append($("<td>")
-               .append($("<a>")
-                  .attr("href", asset.browser_download_url)
-                  .text("download installer")
-               )
-            )
-            .append($("<td>")
-               .append($("<a>")
-                  .attr("href", md5sum_url)
-                  .text("get md5sum")
-               )
-            )
-            .append($("<td>")
-               .append($("<a>")
-                  .text(fileSize.toLocaleString() + " MB")
-               )
-            )
-            .append($("<td>")
-               .text(d.toLocaleString())
-            );
-
-         // Conditionally add download count column
-         if (showDownloadCounts) {
-            row.append($("<td>")
-               .text(downloadCount.toLocaleString())
-            );
-         }
-
-         $(".table-downloads tbody").append(row);
       }
 
       $(".table-downloads").show();
    });
+}
+
+function BuildRow(release, group, showDownloadCounts) {
+   var variants = VariantOrder(group.builds);
+   var primaryAsset = group.builds[PrimaryVariant(group)];
+   var downloadCount = 0;
+   var downloadCell = $("<td>");
+
+   for (var j = 0; j < variants.length; j++) {
+      var asset = group.builds[variants[j]];
+      var fileSize = Math.round(asset.size / (1024*1024));
+      var md5sum_url = Md5Url(release, asset);
+      downloadCount += asset.download_count;
+
+      var line = $("<div>")
+         .append($("<a>")
+            .attr("href", asset.browser_download_url)
+            .attr("title", asset.name)
+            .text(VariantLabel(variants[j]) + " installer"))
+         .append(document.createTextNode(" (" + fileSize.toLocaleString() + " MB"));
+      if (md5sum_url) {
+         line.append(document.createTextNode(", "))
+             .append($("<a>").attr("href", md5sum_url).text("md5sum"));
+      }
+      if (showDownloadCounts) {
+         line.append(document.createTextNode(", " + asset.download_count.toLocaleString() + " downloads"));
+      }
+      line.append(document.createTextNode(")"));
+      downloadCell.append(line);
+   }
+
+   var row = $("<tr>")
+      .append($("<td>")
+         .append($("<a>")
+            .attr("href", release.html_url)
+            .text(group.base)
+         )
+      )
+      .append(downloadCell)
+      .append($("<td>")
+         .text(new Date(primaryAsset.updated_at).toLocaleString())
+      );
+
+   // Conditionally add download count column
+   if (showDownloadCounts) {
+      row.append($("<td>")
+         .text(downloadCount.toLocaleString())
+      );
+   }
+   return row;
 }
