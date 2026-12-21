@@ -519,7 +519,7 @@ fi
 
 # flag for makensis, i.e. overwrite binary dir when stable release
 makensis_flag=
-top_dir=//Dtop_dir="$install_top_dir"
+top_dir=//Dtop_dir="$(cygpath -aw "$install_top_dir")"
 abs_home=`cygpath -aw $HOME`
 src_dir=//Dsrc_dir="$abs_home\Projects\coot-gtk4"
 echo srcdir is $src_dir
@@ -550,6 +550,10 @@ fi
 
 # the version for the .nsi (it only reads the coot-version file in the install tree if it is not given here)
 makensis_flag="$makensis_flag //DWinCootVersion=$wincoot_version"
+echo nsis flag is $makensis_flag
+
+# the tree that is packed: must be the one built/checked here (the .nsi has no default for it)
+makensis_flag="$makensis_flag $top_dir"
 echo nsis flag is $makensis_flag
 
 # the monomer library the installer downloads: only the file name (the location is in the .nsi)
