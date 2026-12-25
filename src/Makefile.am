@@ -432,7 +432,7 @@ endif
 lib_LTLIBRARIES=libcootsumo.la
 
 libcootsumo_la_SOURCES = \
-	vte.cc vte.hh            \
+	vte.cc vte.hh vte-gtkghostty.hh \
 	atom-pull.hh		 \
 	atom-label-info.hh       \
 	array-2d.hh		 \

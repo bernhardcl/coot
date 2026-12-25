@@ -695,6 +695,27 @@ else
    AC_SUBST(VTE_LIBS)
 fi
 
+dnl use gtkghostty for the terminal tabs. HAVE_VTE is still defined
+dnl to reuse code wherever possible
+AC_ARG_WITH([gtkghostty],
+            AS_HELP_STRING([--with-gtkghostty], [use the gtkghostty terminal widget instead of VTE]),
+            with_gtkghostty="$withval",
+            with_gtkghostty=no)
+if test "x$with_gtkghostty" != xno ; then
+   if test "x$with_vte" != xno ; then
+      AC_MSG_ERROR([--with-vte and --with-gtkghostty are mutually exclusive])
+   fi
+   if test "x$with_gtkghostty" != xyes ; then
+      export PKG_CONFIG_PATH="$with_gtkghostty/lib/pkgconfig:$with_gtkghostty/lib64/pkgconfig:$PKG_CONFIG_PATH"
+   fi
+   PKG_CHECK_MODULES([VTE], [gtkghostty], [], [
+      AC_MSG_ERROR([gtkghostty library not found. Install gtkghostty or use --without-gtkghostty])
+   ])
+   VTE_CFLAGS="$VTE_CFLAGS -DHAVE_VTE -DUSE_GTKGHOSTTY"
+   AC_SUBST(VTE_CFLAGS)
+   AC_SUBST(VTE_LIBS)
+fi
+
 
 AM_WITH_MYSQL_DATABASE
 

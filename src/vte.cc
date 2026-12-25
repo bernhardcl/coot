@@ -27,11 +27,16 @@
 #ifdef HAVE_VTE
 
 #include <gtk/gtk.h>
+#ifdef USE_GTKGHOSTTY
+#include <gio/gio.h>
+#include "vte-gtkghostty.hh"
+#else
 #include <vte/vte.h>
 #include <glib-unix.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <fcntl.h>
+#endif
 
 #include <string>
 #include <vector>
@@ -53,6 +58,20 @@ static GtkWidget *vte_terminal_widget = nullptr;
 static GtkWidget *vte_paned_widget = nullptr;
 static std::string vte_read_buffer;
 static bool vte_helper_spawned = false;
+
+#ifdef USE_GTKGHOSTTY
+// With gtkghostty the REPL helper connects back over loopback TCP (see
+// spawn_vte_helper_over_tcp()).
+static std::string vte_repl_token;
+static bool vte_repl_authenticated = false;
+static GSocketConnection *vte_repl_connection = nullptr;
+#ifdef _WIN32
+// Windows sockets cannot be read()/written(): use recv()/send() in
+// on_vte_code_received() below (#undef-ed again after it).
+#define read(fd, buf, n)  recv((SOCKET)(fd), (buf), (int)(n), 0)
+#define write(fd, buf, n) send((SOCKET)(fd), (buf), (int)(n), 0)
+#endif
+#endif
 
 static gboolean
 on_vte_code_received(gint fd, GIOCondition condition, gpointer user_data) {
@@ -78,6 +97,21 @@ on_vte_code_received(gint fd, GIOCondition condition, gpointer user_data) {
       vte_read_buffer.erase(0, pos + 1);
 
       if (message.empty()) continue;
+
+#ifdef USE_GTKGHOSTTY
+      // Any local process can connect to the loopback port: the first line
+      // must be the token that was given to the helper.
+      if (!vte_repl_authenticated) {
+         if (message == vte_repl_token) {
+            vte_repl_authenticated = true;
+            continue;
+         }
+         g_warning("VTE REPL: connection rejected (bad token)");
+         vte_read_buffer.clear();
+         g_clear_object(&vte_repl_connection);
+         return G_SOURCE_REMOVE;
+      }
+#endif
 
       try {
          json request = json::parse(message);
@@ -196,7 +230,7 @@ on_vte_code_received(gint fd, GIOCondition condition, gpointer user_data) {
                rc = execute_python_code_with_result_internal(code);
 
             json response;
-            response["stdout"] = rc.stdout;
+            response["stdout"] = rc.stdout_py;
             response["error"] = rc.error_message;
 
             if (rc.result && rc.result != Py_None) {
@@ -227,6 +261,11 @@ on_vte_code_received(gint fd, GIOCondition condition, gpointer user_data) {
    return G_SOURCE_CONTINUE;
 }
 
+#if defined(USE_GTKGHOSTTY) && defined(_WIN32)
+#undef read
+#undef write
+#endif
+
 static void
 on_vte_spawn_callback(VteTerminal *terminal, GPid pid, GError *error, gpointer user_data) {
 
@@ -234,7 +273,11 @@ on_vte_spawn_callback(VteTerminal *terminal, GPid pid, GError *error, gpointer u
       g_warning("VTE REPL: Failed to spawn helper: %s", error->message);
       return;
    }
+#ifdef WINDOWS_MINGW
+   if (pid != (GPid)-1) { // GPid is a HANDLE (pointer) on Windows
+#else
    if (pid != -1) {
+#endif
       g_info("VTE REPL helper spawned with PID %d", pid);
    }
 }
@@ -245,6 +288,79 @@ on_vte_child_exited(VteTerminal *terminal, gint status, gpointer user_data) {
    g_info("VTE REPL helper exited with status %d", status);
 }
 
+#ifdef USE_GTKGHOSTTY
+// gtkghostty cannot pass an extra fd to the child (and Windows has no
+// socketpair), so listen on loopback TCP and tell the helper the port and a
+// random token, which it sends first so that other local processes are rejected.
+
+static gboolean
+on_vte_channel_event(GIOChannel *source, GIOCondition condition, gpointer user_data) {
+   return on_vte_code_received(vte_parent_socket_fd, condition, user_data);
+}
+
+static void
+on_vte_repl_accepted(GObject *source, GAsyncResult *result, gpointer user_data) {
+
+   GSocketListener *listener = G_SOCKET_LISTENER(source);
+   GError *error = nullptr;
+   GSocketConnection *conn = g_socket_listener_accept_finish(listener, result, nullptr, &error);
+   if (!conn) {
+      g_warning("VTE REPL: accept failed: %s", error ? error->message : "unknown");
+      g_clear_error(&error);
+      g_object_unref(listener);
+      return;
+   }
+   vte_repl_connection = conn;
+   vte_parent_socket_fd = g_socket_get_fd(g_socket_connection_get_socket(conn));
+#ifdef _WIN32
+   GIOChannel *channel = g_io_channel_win32_new_socket(vte_parent_socket_fd);
+#else
+   GIOChannel *channel = g_io_channel_unix_new(vte_parent_socket_fd);
+#endif
+   g_io_add_watch(channel, GIOCondition(G_IO_IN | G_IO_HUP | G_IO_ERR), on_vte_channel_event, nullptr);
+   g_io_channel_unref(channel);
+
+   // only one helper ever connects
+   g_socket_listener_close(listener);
+   g_object_unref(listener);
+}
+
+static void spawn_vte_helper_over_tcp() {
+
+   // loopback only: the helper executes Python in Coot
+   GError *error = nullptr;
+   GSocketListener *listener = g_socket_listener_new();
+   GInetAddress *loopback = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+   GSocketAddress *wanted = g_inet_socket_address_new(loopback, 0); // 0: any free port
+   GSocketAddress *effective = nullptr;
+   gboolean ok = g_socket_listener_add_address(listener, wanted, G_SOCKET_TYPE_STREAM,
+                                               G_SOCKET_PROTOCOL_DEFAULT, nullptr, &effective, &error);
+   g_object_unref(wanted);
+   g_object_unref(loopback);
+   if (!ok) {
+      g_warning("VTE REPL: cannot listen on loopback: %s", error ? error->message : "unknown");
+      g_clear_error(&error);
+      g_object_unref(listener);
+      return;
+   }
+   guint16 port = g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(effective));
+   g_object_unref(effective);
+   g_socket_listener_accept_async(listener, nullptr, on_vte_repl_accepted, nullptr);
+
+   vte_repl_token.clear();
+   for (int i=0; i<32; i++)
+      vte_repl_token += "0123456789abcdef"[g_random_int_range(0, 16)];
+
+   std::string helper_script = coot::package_data_dir() + "/python/coot_vte_repl.py";
+   std::string port_str = std::to_string(port);
+   const char *argv[] = {"python3", helper_script.c_str(), port_str.c_str(), vte_repl_token.c_str(), nullptr};
+
+   vte_terminal_spawn_async(VTE_TERMINAL(vte_terminal_widget), VTE_PTY_DEFAULT,
+                            nullptr, const_cast<char **>(argv), nullptr, G_SPAWN_SEARCH_PATH,
+                            nullptr, nullptr, nullptr, -1, nullptr, on_vte_spawn_callback, nullptr);
+}
+#endif // USE_GTKGHOSTTY
+
 // Spawn the Python helper process. Called on first reveal of the terminal,
 // so that the banner and prompt are visible to the user.
 static void spawn_vte_helper() {
@@ -253,6 +369,9 @@ static void spawn_vte_helper() {
    if (!vte_terminal_widget) return;
    vte_helper_spawned = true;
 
+#ifdef USE_GTKGHOSTTY
+   spawn_vte_helper_over_tcp();
+#else
    VteTerminal *terminal = VTE_TERMINAL(vte_terminal_widget);
 
    // Create a socket pair for IPC
@@ -301,6 +420,7 @@ static void spawn_vte_helper() {
    // ownership of the fds it is given and closes them itself. Closing it here too
    // is a double close - it races with the spawn (which runs in a thread) and the
    // fd number can be reused (e.g. by the child-watch pidfd) before VTE closes it.
+#endif // USE_GTKGHOSTTY
 }
 
 void setup_python_vte_terminal() {
@@ -497,7 +617,11 @@ write_claude_mcp_config() {
       {"args", {bridge_script}}
    };
 
+#ifdef WINDOWS_MINGW
+   std::string path = std::string(g_get_tmp_dir()) + "/coot-claude-mcp-config.json";
+#else
    std::string path = "/tmp/coot-claude-mcp-config.json";
+#endif
    std::ofstream ofs(path);
    ofs << config.dump(2) << std::endl;
    ofs.close();
@@ -516,7 +640,11 @@ on_claude_spawn_callback(VteTerminal *terminal, GPid pid, GError *error, gpointe
       }
       return;
    }
+#ifdef WINDOWS_MINGW
+   if (pid != (GPid)-1) // GPid is a HANDLE (pointer) on Windows
+#else
    if (pid != -1)
+#endif
       g_info("Claude process spawned with PID %d", pid);
 }
 
@@ -720,8 +848,8 @@ static void run_natural_language_command(const std::string &input) {
       }
    }
 
-   if (!rc.stdout.empty())
-      command_output_append(rc.stdout);
+   if (!rc.stdout_py.empty())
+      command_output_append(rc.stdout_py);
    if (!message.empty())
       command_output_append(message + "\n");
 }

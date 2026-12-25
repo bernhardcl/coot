@@ -21,14 +21,25 @@ def main():
 
    if len(sys.argv) < 2:
       print("Usage: coot_vte_repl.py <socket_fd>", file=sys.stderr)
+      print("       coot_vte_repl.py <port> <token>   (loopback TCP, used with gtkghostty)", file=sys.stderr)
       sys.exit(1)
 
-   socket_fd = int(sys.argv[1])
+   if len(sys.argv) >= 3:
+      # gtkghostty cannot pass an fd to the child: connect to Coot on localhost
+      # and authenticate with the token (first line).
+      import socket
+      sock = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+      sock_r = sock.makefile('r', buffering=1, encoding='utf-8', newline='\n')
+      sock_w = sock.makefile('w', buffering=1, encoding='utf-8', newline='\n')
+      sock_w.write(sys.argv[2] + "\n")
+      sock_w.flush()
+   else:
+      socket_fd = int(sys.argv[1])
 
-   # Open the socket as file objects for convenient I/O
-   # We duplicate the fd so we can have separate read/write streams
-   sock_r = os.fdopen(os.dup(socket_fd), 'r', buffering=1)  # line-buffered
-   sock_w = os.fdopen(socket_fd, 'w', buffering=1)           # line-buffered
+      # Open the socket as file objects for convenient I/O
+      # We duplicate the fd so we can have separate read/write streams
+      sock_r = os.fdopen(os.dup(socket_fd), 'r', buffering=1)  # line-buffered
+      sock_w = os.fdopen(socket_fd, 'w', buffering=1)           # line-buffered
 
    def send_and_receive(code_str, multiline=False):
       """Send code to the main Coot process and return the result."""
@@ -103,7 +114,9 @@ def main():
       readline.parse_and_bind("bind ^I rl_complete")
    else:
       readline.parse_and_bind("tab: complete")
-   readline.set_completion_display_matches_hook(display_matches)
+   # the readline on Windows (pyreadline) does not have this hook
+   if hasattr(readline, "set_completion_display_matches_hook"):
+      readline.set_completion_display_matches_hook(display_matches)
 
    # Handle Ctrl-C gracefully
    signal.signal(signal.SIGINT, signal.SIG_IGN)
