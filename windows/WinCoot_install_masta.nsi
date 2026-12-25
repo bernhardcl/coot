@@ -349,9 +349,11 @@ Section "!WinCoot" SEC01
 ; lib
   SetOutPath "$INSTDIR\lib"
   File /r /x cmake /x *.*a /x __pycache__ /x test "${top_dir}\lib\*.*"
-; etc - for gtk theme
+; etc - for gtk theme; not every build has one
+!if /FileExists "${top_dir}\etc\*.*"
   SetOutPath "$INSTDIR\etc"
-  File /r "${top_dir}\etc\*.*"
+  File /r /nonfatal "${top_dir}\etc\*.*"
+!endif
 ; FIXME - no guile!?
 !ifdef WITH_GUILE
   ;guile things (shouldnt they be in Guile section?! Never mind)

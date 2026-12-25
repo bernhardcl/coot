@@ -231,6 +231,10 @@ case "$MSYSTEM" in
   UCRT64)     installer_flavour=-ucrt64 ;;
 esac
 
+# local log of this run: same label as the installer, so the default environment keeps the plain name and the
+# others (e.g. 20-wincoot-autobuild-all-clang64.txt) do not overwrite it
+wincoot_log=${HOME}/20-wincoot-autobuild-all${installer_flavour}.txt
+
 # function to copy all logs to windos host
 # not copying status files yet. FIXME
 function copy_logs {
@@ -503,6 +507,77 @@ else
     coot_test_status=0
 fi
 
+# GTK4 needs the GSettings schemas at run time (without them WinCoot.exe aborts at start-up with "No GSettings
+# schemas are installed on the system"). They are not part of the coot install: take them from the build
+# environment ($MSYSTEM_PREFIX, i.e. mingw64 or clang64) and compile them in the install tree. Doing this here
+# means WinCoot.exe runs straight from the install tree and the installer packs them with the rest of share/.
+# Safe to repeat. Returns 1 (and says why) if the schemas cannot be added.
+add_gtk_schemas() {
+  local src="$MSYSTEM_PREFIX/share/glib-2.0/schemas" dst="$install_top_dir/share/glib-2.0/schemas"
+  if [ ! -d "$src" ] || [ ! -d "$install_top_dir" ] ; then
+    echo "WARNING: cannot add the GSettings schemas (source $src, install tree $install_top_dir)" >&2
+    return 1
+  fi
+  mkdir -p "$dst" && cp -u "$src"/*.xml "$src"/*.dtd "$dst"/ || return 1
+  glib-compile-schemas "$dst" || { echo "WARNING: glib-compile-schemas failed for $dst" >&2 ; return 1 ; }
+  echo "GSettings schemas in the install tree: $(ls "$dst"/*.xml | wc -l) schema files, compiled"
+}
+add_gtk_schemas || echo "WARNING: WinCoot from $install_top_dir may not start (no GSettings schemas)" >&2
+
+# The GTK theme of WinCoot: Win11 (light) and Win11-Dark, default Win11-Dark. The themes are taken from the build
+# environment ($MSYSTEM_PREFIX/share/themes, from Win11-gtk-theme), like the schemas above. Only what GTK4 uses
+# is copied (gtk-4.0 and index.theme, not gtk-2.0, gnome-shell, ...). etc/gtk-4.0/settings.ini in the install tree
+# selects the default (a user can still change it in their own settings.ini). The installer packs share/ and etc/.
+# Safe to repeat. Returns 1 (and says why) if a theme cannot be added.
+wincoot_gtk_themes="Win11 Win11-Dark"
+wincoot_default_gtk_theme=Win11-Dark
+add_gtk_themes() {
+  local t src dst etc_dst="$install_top_dir/etc/gtk-4.0" rc=0
+  if [ ! -d "$install_top_dir" ] ; then
+    echo "WARNING: cannot add the GTK themes: no install tree $install_top_dir" >&2
+    return 1
+  fi
+  for t in $wincoot_gtk_themes ; do
+    src="$MSYSTEM_PREFIX/share/themes/$t" ; dst="$install_top_dir/share/themes/$t"
+    if [ ! -d "$src/gtk-4.0" ] ; then
+      echo "WARNING: GTK theme $t not found ($src/gtk-4.0)" >&2 ; rc=1 ; continue
+    fi
+    rm -rf "$dst" && mkdir -p "$dst" && cp -a "$src/gtk-4.0" "$dst"/ || { rc=1 ; continue ; }
+    cp -a "$src/index.theme" "$src/COPYING" "$dst"/ 2>/dev/null
+  done
+  if [ ! -d "$install_top_dir/share/themes/$wincoot_default_gtk_theme/gtk-4.0" ] ; then
+    echo "WARNING: default GTK theme $wincoot_default_gtk_theme is not in the install tree: no settings.ini written" >&2
+    return 1
+  fi
+  mkdir -p "$etc_dst" && printf '[Settings]\ngtk-theme-name=%s\n' "$wincoot_default_gtk_theme" > "$etc_dst/settings.ini" || return 1
+  echo "GTK themes in the install tree: $wincoot_gtk_themes (default $wincoot_default_gtk_theme)"
+  return $rc
+}
+add_gtk_themes || echo "WARNING: WinCoot from $install_top_dir may not have the Win11 theme(s)" >&2
+
+# The Adwaita icon theme (GTK4 looks up its icons there). Like the schemas and themes: from the build environment
+# ($MSYSTEM_PREFIX/share/icons, package adwaita-icon-theme). Newer versions (clang64) inherit AdwaitaLegacy (the
+# old bitmap icons, package adwaita-icon-theme-legacy), which is then needed as well. hicolor is not touched: it
+# comes with the coot install. Safe to repeat. Returns 1 (and says why) if Adwaita cannot be added.
+add_gtk_icons() {
+  local t src dst
+  if [ ! -d "$MSYSTEM_PREFIX/share/icons/Adwaita" ] || [ ! -d "$install_top_dir" ] ; then
+    echo "WARNING: cannot add the Adwaita icons (source $MSYSTEM_PREFIX/share/icons/Adwaita, install tree $install_top_dir)" >&2
+    return 1
+  fi
+  for t in Adwaita AdwaitaLegacy ; do
+    src="$MSYSTEM_PREFIX/share/icons/$t" ; dst="$install_top_dir/share/icons/$t"
+    [ -d "$src" ] || continue
+    rm -rf "$dst" && mkdir -p "$install_top_dir/share/icons" && cp -a "$src" "$dst" || return 1
+  done
+  if grep -q '^Inherits=.*AdwaitaLegacy' "$install_top_dir/share/icons/Adwaita/index.theme" && [ ! -d "$install_top_dir/share/icons/AdwaitaLegacy" ] ; then
+    echo "WARNING: Adwaita inherits AdwaitaLegacy, which is not in $MSYSTEM_PREFIX/share/icons (pacman -S adwaita-icon-theme-legacy)" >&2
+    return 1
+  fi
+  echo "Adwaita icons in the install tree: $(ls "$install_top_dir/share/icons")"
+}
+add_gtk_icons || echo "WARNING: WinCoot from $install_top_dir may have missing icons (no Adwaita icon theme)" >&2
+
 # the version for the installer. It must agree between the installed WinCoot.exe, the installed appdata and
 # (if build-it-win just ran) build-it-win. If it does not, or cannot be found: no installer, exit code 3.
 if ! get_wincoot_version ; then
@@ -680,8 +755,8 @@ exit $exit_code
 #chmod 744 /z/software/binaries/stable/*
 #chmod 755 /z/build-logs/MINGW32_NT-6.1-sarabellum/*
 #chmod 744 /z/build-logs/MINGW32_NT-6.1-sarabellum/*/*
-) > $HOME/20-wincoot-autobuild-all.txt 2>&1
+) > $wincoot_log 2>&1
 build_rc=$?
-cp ${HOME}/20-wincoot-autobuild-all.txt ${PUBLIC_HTML_LOGS} || echo "WARNING: could not copy the log to ${PUBLIC_HTML_LOGS}" >&2
+cp $wincoot_log ${PUBLIC_HTML_LOGS}/20-wincoot-autobuild-all.txt || echo "WARNING: could not copy the log to ${PUBLIC_HTML_LOGS}" >&2
 exit $build_rc
 
