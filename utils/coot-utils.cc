@@ -270,6 +270,36 @@ coot::util::intelligent_debackslash(const std::string &s) {
 }
 
 std::string
+coot::util::shorten_directory_middle(const std::string &dir, std::size_t max_len) {
+
+   if (dir.size() <= max_len)
+      return dir;
+   std::vector<std::string> parts;
+   std::string::size_type start = 0;
+   while (true) {
+      std::string::size_type slash = dir.find('/', start);
+      if (slash == std::string::npos) {
+         parts.push_back(dir.substr(start));
+         break;
+      }
+      parts.push_back(dir.substr(start, slash - start));
+      start = slash + 1;
+   }
+   if (parts.size() <= 2)
+      return dir;
+   const std::string &head = parts[0]; // "~", "C:" or "" for a leading "/"
+   std::string tail;
+   for (std::size_t i=parts.size()-1; i>0; i--) {
+      std::string cand = "/" + parts[i] + tail;
+      if (! tail.empty() && head.size() + 4 + cand.size() > max_len)
+         break;
+      tail = cand;
+   }
+   std::string r = head + "/..." + tail;
+   return (r.size() < dir.size()) ? r : dir;
+}
+
+std::string
 coot::util::remove_trailing_slash(const std::string &s) {
 
    // BL says:: On Windows the null termination doesnt seem to work

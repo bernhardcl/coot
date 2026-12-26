@@ -184,6 +184,13 @@ namespace coot {
       std::string intelligent_debackslash(const std::string &s);
       std::string remove_trailing_slash(const std::string &s);
 
+      // Shorten a "/"-separated directory name to (about) max_len characters by
+      // replacing the middle components with "...", keeping the first component
+      // and as many of the last ones as fit: C:/Users/me/a/b/c/d -> C:/.../b/c/d
+      // Directories that are short enough (or have fewer than 3 components) are
+      // returned unchanged.
+      std::string shorten_directory_middle(const std::string &dir, std::size_t max_len);
+
       // remove the first bit from long
       std::string remove_string(const std::string &long_string, const std::string &bit);
 

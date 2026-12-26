@@ -841,16 +841,27 @@ run_state_script_info_text(const std::filesystem::path &script_path) {
    } else {
 
       // show $HOME as "~"
-      auto collapse_home = [] (const std::string &dir) {
-         const char *home = getenv("HOME");
-         if (home) {
-            std::string h(home);
+      // (on Windows the backslashes are converted to "/" first, so that the
+      // comparison works whichever way the path was written)
+      auto collapse_home = [] (const std::string &dir_in) -> std::string {
+         std::string dir = coot::util::intelligent_debackslash(dir_in);
+         std::vector<std::string> homes;
+         homes.push_back(coot::get_home_dir());
+#ifdef WINDOWS_MINGW
+         const char *userprofile = getenv("USERPROFILE");
+         if (userprofile) homes.push_back(userprofile);
+#endif
+         for (const auto &home : homes) {
+            std::string h = coot::util::intelligent_debackslash(home);
+            while (! h.empty() && h.back() == '/') h.pop_back();
             if (! h.empty() && dir.compare(0, h.size(), h) == 0)
                if (dir.size() == h.size() || dir[h.size()] == '/')
                   return "~" + dir.substr(h.size());
          }
          return dir;
       };
+
+      const std::size_t max_dir_len = 60;
 
       // Each item is "name" or (newer scripts) "name Dir: /the/directory"
       std::vector<std::pair<std::string, std::string> > names_and_dirs;
@@ -859,7 +870,7 @@ run_state_script_info_text(const std::filesystem::path &script_path) {
          std::string dir;
          std::string::size_type idir = it.rfind(" Dir: ");
          if (idir != std::string::npos) {
-            dir = collapse_home(it.substr(idir + 6));
+            dir = coot::util::shorten_directory_middle(collapse_home(it.substr(idir + 6)), max_dir_len);
             it = it.substr(0, idir);
          }
          names_and_dirs.push_back(std::make_pair(it, dir));
